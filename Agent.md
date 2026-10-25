@@ -32,6 +32,7 @@ POST /api/runs {message} → asyncio.create_task(_execute_run)
 - 运行与 HTTP 连接解耦：断线不停止任务；`GET /api/runs/{id}/stream` 先回放后跟新，可多端接入。
 - **会话上下文：同一 session 内多轮对话共享历史**。全局 `MemorySaver` checkpointer + 服务端当前 `session_id` 作为 LangGraph `thread_id`，每次 run 都追加到同一 thread；`POST /api/session/new` 重置（换新 id + 新建 MemorySaver）。检查点仅内存态，服务重启后历史丢失。
 - **先 Plan 后执行**：系统提示词内置执行协议——第一条回复只输出编号执行计划（不发工具消息），随后不等确认自动执行到底；中间回复不复述执行细节，每步最多一行「✅ 步骤 N 完成」，最后简短总结+产物路径。前端配套：工具调用/返回合并进单张可折叠的「🛠 执行细节」卡（每个 run 一张），聊天流只保留计划、步骤状态与总结。
+- **A2UI 子集（声明式生成式 UI，双向闭环）**：需要用户选择/填表/确认时，agent 在回复中输出 ```a2ui 围栏块（纯 JSON `{"components":[...]}`，白名单 7 组件：heading/text/status/list/table/button/form，禁 HTML/JS），协议定义在系统提示词「A2UI」节。后端零改动；前端 addAssistant → splitA2UI 拆文本/块 → buildA2UI 用 DOM API 白名单渲染（无 innerHTML，未知组件降级为提示，JSON 解析失败原样显示代码块）。交互回传：button/form 提交 → submitA2UI 组装「[A2UI 交互] action=…；字段=值」走 startRun 同 session 新 run，卡片加 `.c-a2ui--submitted` 置灰防重复提交。样式前缀 `.c-a2ui*`，复用胶囊按钮/表格设计令牌。
 - 降级发生时 run 事件流开头会插入一条 `role=system` 提示，前端以提示样式渲染。
 - 停止 = `task.cancel()` → `CancelledError` → status `cancelled`；`finally` 中 `shield(backend.close)`（LocalShellBackend 无 close，用 getattr 保护）。
 - 状态机：`running → done | error | cancelled`（`cancelling` 为过渡态）。
