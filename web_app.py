@@ -24,7 +24,6 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from langgraph.checkpoint.memory import MemorySaver
 from pydantic import BaseModel
 
 load_dotenv()
@@ -35,18 +34,42 @@ from agent_core import (  # noqa: E402
     create_client,
     default_task,
     local_workspace,
+    messages_from_dicts,
     open_backend,
     sandbox_reachable,
     sandbox_url,
+    session_subdir,
     startup_check,
+)
+from session_store import (  # noqa: E402
+    append as store_append,
+    create_session as store_create,
+    delete_session as store_delete,
+    get_session as store_get,
+    group_runs as store_group,
+    list_sessions as store_list,
+    read_session as store_read,
+    rebuild_message_dicts as store_rebuild,
+    sessions_dir as store_sessions_dir,
+    update_session as store_update,
+    valid_session_id,
 )
 
 STATIC_DIR = Path(__file__).parent / "static"
 
 
-def _working_dir() -> str:
-    """当前模式对应的工作目录（沙箱 /home/gem 或本地 local_workspace）。"""
-    return SANDBOX_WORKING_DIR if sandbox_reachable() else str(local_workspace())
+def _working_dir(session_id: str | None = None) -> str:
+    """当前模式对应的工作目录；给了 session_id 就下沉到会话子目录（两种模式一致）。"""
+    base = SANDBOX_WORKING_DIR if sandbox_reachable() else str(local_workspace())
+    return session_subdir(base, session_id)
+
+
+async def _persist(sid: str, record: dict) -> None:
+    """写一条会话记录：文件 IO 是阻塞的，一律走 to_thread。失败不影响 run。"""
+    try:
+        await asyncio.to_thread(store_append, sid, record)
+    except Exception as exc:  # 磁盘只读/权限等异常不能拖死任务
+        print(f"[session_store] append 失败 ({sid}): {exc}")
 
 
 @asynccontextmanager
@@ -55,10 +78,9 @@ async def lifespan(app: FastAPI):
     # session is created per chat run (see /api/chat) to avoid idle timeouts.
     app.state.client = create_client()
     app.state.sandbox_url = sandbox_url()
-    # 会话检查点：同一 session_id（LangGraph thread_id）内的多轮对话共享上下文；
-    # 仅内存态，服务重启后历史丢失。
-    app.state.checkpointer = MemorySaver()
-    app.state.session_id = uuid.uuid4().hex[:12]
+    # 会话不再全局唯一，也不靠内存检查点：每个会话一个 JSONL 文件是真源
+    # （见 session_store.py），服务重启后历史仍在。
+    await asyncio.to_thread(store_sessions_dir)
     # 启动时显式探测沙箱可达性（force 跳过缓存），打印模式与降级原因；
     # 探测为阻塞网络调用，放 to_thread 避免阻塞事件循环启动。
     info = await asyncio.to_thread(startup_check)
@@ -74,7 +96,20 @@ app = FastAPI(title="AIO DeepAgents UI", lifespan=lifespan)
 
 class ChatRequest(BaseModel):
     message: str
-    session_id: str | None = None  # 兼容旧客户端；服务端统一使用当前会话 id
+    session_id: str  # 必填：会话是真源，不属于任何会话的任务无处落盘
+    plan_mode: bool = True
+
+
+class SessionCreate(BaseModel):
+    title: str = ""
+    plan_mode: bool = True
+
+
+class SessionPatch(BaseModel):
+    title: str | None = None
+    order: float | None = None
+    closed: bool | None = None
+    plan_mode: bool | None = None
 
 
 class OpenRequest(BaseModel):
@@ -85,24 +120,47 @@ class _Run:
     """A background agent execution decoupled from any HTTP connection.
 
     Events accumulate in `events` so a client can disconnect (background) and
-    later reconnect and replay them. `task.cancel()` interrupts the agent.
+    later reconnect and replay them; the same events are appended to the
+    session's JSONL, which is the single source of truth. `task.cancel()`
+    interrupts the agent.
     """
 
-    __slots__ = ("id", "message", "session_id", "events", "status", "task")
+    __slots__ = (
+        "id", "message", "session_id", "plan_mode", "working_dir",
+        "events", "seq", "ended", "status", "task",
+    )
 
-    def __init__(self, run_id: str, message: str, session_id: str):
+    def __init__(self, run_id: str, message: str, session_id: str, *, plan_mode: bool):
         self.id = run_id
         self.message = message
         self.session_id = session_id
+        self.plan_mode = plan_mode
+        self.working_dir = ""  # _execute_run 拿到 backend 后回填
         # The user's own message is the first event, so a reconnecting client
         # re-renders the full transcript (including it) from scratch.
-        self.events: list[dict] = [{"role": "user", "content": message}]
-        self.status = "running"  # running | done | error | cancelled
+        # 首条事件（用户自己的消息）由 _execute_run 发，保证内存缓冲与落盘同一份
+        self.events: list[dict] = []
+        self.seq = 0  # 落盘序号，与 events 下标一致
+        self.ended = False
+        self.status = "running"  # running | done | error | cancelled | cancelling
         self.task: asyncio.Task | None = None
 
 
+class _Session:
+    """磁盘之上的激活缓存：该会话在内存里活着的 run 列表与当前执行模式。"""
+
+    __slots__ = ("id", "plan_mode", "run_ids")
+
+    def __init__(self, sid: str, plan_mode: bool):
+        self.id = sid
+        self.plan_mode = plan_mode
+        self.run_ids: list[str] = []
+
+
 RUNS: dict[str, _Run] = {}
+SESSIONS: dict[str, _Session] = {}
 MAX_RUNS = 20  # keep the in-memory buffer from growing unbounded
+MAX_SESSIONS = 20
 
 
 def _prune_runs() -> None:
@@ -111,6 +169,39 @@ def _prune_runs() -> None:
     finished = [r for r in RUNS.values() if r.status != "running"]
     for r in sorted(finished, key=lambda x: x.id)[: len(RUNS) - MAX_RUNS]:
         RUNS.pop(r.id, None)
+        for sess in SESSIONS.values():
+            if r.id in sess.run_ids:
+                sess.run_ids.remove(r.id)
+
+
+def _activate(sid: str, plan_mode: bool) -> _Session:
+    """取（或建）会话的内存激活项，并把开关同步成本次的值；LRU 只剔缓存不碰磁盘。"""
+    sess = SESSIONS.get(sid)
+    if sess is None:
+        while len(SESSIONS) >= MAX_SESSIONS:
+            SESSIONS.pop(next(iter(SESSIONS)))
+        sess = _Session(sid, plan_mode=bool(plan_mode))
+        SESSIONS[sid] = sess
+    sess.plan_mode = bool(plan_mode)
+    return sess
+
+
+def _running_run(sess: _Session) -> _Run | None:
+    for rid in reversed(sess.run_ids):
+        run = RUNS.get(rid)
+        if run is not None and run.status in ("running", "cancelling"):
+            return run
+    return None
+
+
+async def _require_session(sid: str) -> dict:
+    """校验 id 格式并确认会话存在；否则 400 / 404。"""
+    if not valid_session_id(sid):
+        raise HTTPException(status_code=400, detail="session_id 需为 4~32 位小写字母或数字")
+    meta = await asyncio.to_thread(store_get, sid)
+    if meta is None:
+        raise HTTPException(status_code=404, detail="会话不存在，请先创建")
+    return meta
 
 
 def _text_of(content) -> str:
@@ -129,18 +220,24 @@ def _text_of(content) -> str:
 
 
 def _serialize_message(msg) -> dict | None:
-    """Turn a LangChain message into a compact JSON event for the UI."""
+    """Turn a LangChain message into a compact JSON event for the UI.
+
+    这里的 `id` / `tool_call_id` 不只是展示用：下一轮从 JSONL 重建模型历史时，
+    靠它们把 AIMessage 的工具调用和 ToolMessage 配对，缺了就拼不出合法消息。
+    """
     mtype = getattr(msg, "type", None)
     if mtype == "tool":
         return {
             "role": "tool",
             "name": getattr(msg, "name", "") or "tool",
             "content": _text_of(getattr(msg, "content", "")),
+            "tool_call_id": getattr(msg, "tool_call_id", None),
         }
     if mtype == "ai":
         tool_calls = []
         for tc in getattr(msg, "tool_calls", None) or []:
             tool_calls.append({
+                "id": tc.get("id"),
                 "name": tc.get("name"),
                 "args": tc.get("args"),
             })
@@ -152,31 +249,73 @@ def _serialize_message(msg) -> dict | None:
     return None
 
 
+async def _emit(run: _Run, event: dict) -> None:
+    """一条事件：进内存缓冲（供 SSE 回放）也落盘（供重启后重建）。"""
+    run.events.append(event)
+    await _persist(run.session_id, {
+        "t": "event", "run_id": run.id, "seq": run.seq, "event": event,
+    })
+    run.seq += 1
+
+
+async def _persist_end(run: _Run) -> None:
+    """写 run_end。shield + 吞异常：收尾写入失败不能让 run 卡在 running。"""
+    if run.ended:
+        return
+    run.ended = True
+    try:
+        await asyncio.shield(asyncio.to_thread(
+            store_append, run.session_id,
+            {"t": "run_end", "run_id": run.id, "status": run.status},
+        ))
+    except Exception as exc:
+        print(f"[session_store] run_end 写入失败 ({run.session_id}/{run.id}): {exc}")
+
+
 async def _execute_run(run: _Run):
-    """Run the agent to completion in the background, buffering events."""
+    """Run the agent to completion in the background, buffering events.
+
+    上下文不再靠 checkpointer：启动前从会话 JSONL 重建历史消息，显式传给 agent。
+    """
     client = app.state.client
     backend = None
     try:
-        # open_backend 优先沙箱，连不通自动降级 LocalShellBackend（本地 runtime）
-        backend = await asyncio.to_thread(open_backend, client)
-        if getattr(backend, "mode", "sandbox") == "local":
-            run.events.append({
-                "role": "system",
-                "content": f"沙箱不可达，本次任务已降级到本地 runtime（工作目录 {backend.working_dir}）",
-            })
-        agent = create_agent(backend, checkpointer=app.state.checkpointer)
+        await _persist(run.session_id, {
+            "t": "run_start", "run_id": run.id, "message": run.message,
+            "plan_mode": run.plan_mode, "mode": "sandbox" if sandbox_reachable() else "local",
+            "working_dir": _working_dir(run.session_id),
+        })
+        await _emit(run, {"role": "user", "content": run.message})
 
-        seen = 0
+        # open_backend 优先沙箱，连不通自动降级 LocalShellBackend（本地 runtime）
+        backend = await asyncio.to_thread(open_backend, client, run.session_id)
+        run.working_dir = getattr(backend, "working_dir", "") or run.working_dir
+        if getattr(backend, "mode", "sandbox") == "local":
+            await _emit(run, {
+                "role": "system",
+                "content": f"沙箱不可达，本次任务已降级到本地 runtime（工作目录 {run.working_dir}）",
+            })
+
+        records = (await asyncio.to_thread(store_read, run.session_id))["records"]
+        # 当前 run 的 user 事件已在上面落盘，重建出的历史天然以它结尾
+        history = store_rebuild(records)
+        if not history or history[-1].get("role") != "user" or history[-1].get("content") != run.message:
+            history.append({"role": "user", "content": run.message})
+        messages = messages_from_dicts(history)
+
+        agent = create_agent(backend, plan_mode=run.plan_mode)
+        # stream_mode="values" 连初始状态一起往外发，第一个 chunk 里就是我们传进去的
+        # 整段历史；seen 从输入长度起算，否则上一轮的 AI/工具消息会被当新事件重复落盘。
+        seen = len(messages)
         async for chunk in agent.astream(
-            {"messages": [{"role": "user", "content": run.message}]},
-            config={"configurable": {"thread_id": run.session_id}},
+            {"messages": messages},
             stream_mode="values",
         ):
             msgs = chunk.get("messages", []) if isinstance(chunk, dict) else []
             for m in msgs[seen:]:
                 event = _serialize_message(m)
                 if event is not None:
-                    run.events.append(event)
+                    await _emit(run, event)
             seen = len(msgs)
             await asyncio.sleep(0)  # yield so cancellation between chunks is prompt
         if run.status == "running":
@@ -185,8 +324,9 @@ async def _execute_run(run: _Run):
         run.status = "cancelled"
     except Exception as exc:
         run.status = "error"
-        run.events.append({"role": "error", "content": f"{type(exc).__name__}: {exc}"})
+        await _emit(run, {"role": "error", "content": f"{type(exc).__name__}: {exc}"})
     finally:
+        await _persist_end(run)
         if backend is not None:
             # shield cleanup from a pending cancellation so the session closes;
             # LocalShellBackend 没有 close，用 getattr 保护
@@ -210,18 +350,93 @@ async def get_config():
         "mode": mode,
         "working_dir": wd,
         "default_task": default_task(wd),
-        "session_id": app.state.session_id,
+        # 会话是真源：前端启动后自己拉会话列表，不再靠服务端发一个全局 id
+        "sessions_root": str(store_sessions_dir()),
+        "default_plan_mode": True,
         # 启动检查时的不可达原因（如 ConnectError），供前端本地模式提示展示
         "sandbox_error": getattr(app.state, "startup", {}).get("error"),
     }
 
 
-@app.post("/api/session/new")
-async def new_session():
-    """开启新会话：换 thread_id 并清空检查点，上一轮上下文不再携带。"""
-    app.state.checkpointer = MemorySaver()
-    app.state.session_id = uuid.uuid4().hex[:12]
-    return {"session_id": app.state.session_id}
+@app.get("/api/sessions")
+async def list_sessions_api(include_closed: bool = False):
+    """会话列表（按 order）；附 running_run，供标签栏画运行中小圆点。"""
+    sessions = await asyncio.to_thread(store_list, include_closed)
+    for s in sessions:
+        sess = SESSIONS.get(s["id"])
+        running = _running_run(sess) if sess else None
+        s["running_run"] = running.id if running else None
+    return {"sessions": sessions}
+
+
+@app.post("/api/sessions")
+async def create_session_api(req: SessionCreate):
+    """开新会话（取代旧的 /api/session/new）：只写元数据，不落任务。"""
+    meta = await asyncio.to_thread(store_create, req.title, plan_mode=req.plan_mode)
+    _activate(meta["id"], meta["last_plan_mode"])
+    return {"session": meta}
+
+
+@app.get("/api/sessions/{sid}")
+async def get_session_api(sid: str):
+    """一个会话的全部历史：元数据 + 按 run 分组的事件，供前端重建聊天区。"""
+    meta = await _require_session(sid)
+    data = await asyncio.to_thread(store_read, sid)
+    runs = store_group(data["records"])
+    for r in runs:
+        live = RUNS.get(r["id"])
+        if live is not None:  # 内存里的状态更新（磁盘可能还停在 running）
+            r["status"] = live.status
+        elif r["status"] == "running":
+            # 磁盘说在跑、进程里没这个任务 = 服务重启把它弄丢了（文件是 append-only，
+            # 不改写历史，只在这个读接口上报 interrupted）
+            r["status"] = "interrupted"
+    sess = SESSIONS.get(sid)
+    return {
+        "session": meta,
+        "runs": runs,
+        "plan_mode": sess.plan_mode if sess else meta.get("last_plan_mode", True),
+        "working_dir": _working_dir(sid),
+        "corrupted_lines": data["corrupted_lines"],
+        "running_run": (_running_run(sess).id if sess and _running_run(sess) else None),
+    }
+
+
+@app.patch("/api/sessions/{sid}")
+async def patch_session_api(sid: str, req: SessionPatch):
+    await _require_session(sid)
+    fields: dict = {}
+    if req.title is not None:
+        fields["title"] = req.title
+    if req.order is not None:
+        fields["order"] = req.order
+    if req.closed is not None:
+        fields["closed"] = req.closed
+    if req.plan_mode is not None:
+        fields["last_plan_mode"] = req.plan_mode
+    if not fields:
+        raise HTTPException(status_code=400, detail="没有要改的字段")
+    meta = await asyncio.to_thread(store_update, sid, **fields)
+    if req.plan_mode is not None and sid in SESSIONS:
+        SESSIONS[sid].plan_mode = req.plan_mode
+    if req.closed and sid in SESSIONS:
+        # 关标签只是移出激活缓存，磁盘历史与跑着的任务都不动
+        SESSIONS.pop(sid, None)
+    return {"session": meta}
+
+
+@app.delete("/api/sessions/{sid}")
+async def delete_session_api(sid: str):
+    """真删：抹掉会话文件与 index 项。产物目录不动（容器 --rm 会自己消失）。"""
+    await _require_session(sid)
+    sess = SESSIONS.get(sid)
+    if sess is not None and _running_run(sess) is not None:
+        raise HTTPException(status_code=409, detail="该会话有任务在运行，请先打断")
+    ok = await asyncio.to_thread(store_delete, sid)
+    if not ok:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    SESSIONS.pop(sid, None)
+    return {"ok": True, "artifacts_kept": True}
 
 
 @app.post("/api/runs")
@@ -229,18 +444,30 @@ async def start_run(req: ChatRequest):
     """Start an agent run in the background and return its id immediately."""
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="Empty message")
+    await _require_session(req.session_id)
+    sess = _activate(req.session_id, req.plan_mode)
+    if _running_run(sess) is not None:
+        raise HTTPException(status_code=409, detail="该会话已有任务在运行，请先打断或转后台")
     run_id = uuid.uuid4().hex[:8]
-    run = _Run(run_id, req.message, app.state.session_id)
+    run = _Run(run_id, req.message.strip(), req.session_id, plan_mode=sess.plan_mode)
     RUNS[run_id] = run
+    sess.run_ids.append(run_id)
+    await asyncio.to_thread(store_update, req.session_id, last_plan_mode=run.plan_mode)
     run.task = asyncio.create_task(_execute_run(run))
-    return {"run_id": run_id}
+    return {
+        "run_id": run_id,
+        "session_id": req.session_id,
+        "plan_mode": run.plan_mode,
+        "working_dir": _working_dir(req.session_id),
+    }
 
 
-async def _stream_run(run_id: str):
+async def _stream_run(run_id: str, skip: int = 0):
     run = RUNS.get(run_id)
     if run is None:
         return
-    idx = 0
+    # skip：前端已经渲染过 N 条，从断点接着发；越界一律从头发
+    idx = max(0, skip) if skip <= len(run.events) else 0
     while True:
         while idx < len(run.events):
             ev = run.events[idx]
@@ -253,13 +480,13 @@ async def _stream_run(run_id: str):
 
 
 @app.get("/api/runs/{run_id}/stream")
-async def stream_run(run_id: str):
+async def stream_run(run_id: str, skip: int = 0):
     """Attach to a run: replay buffered events, then follow live. GET so the
     browser can use EventSource; disconnecting here does NOT stop the run."""
     if run_id not in RUNS:
         raise HTTPException(status_code=404, detail="no such run")
     return StreamingResponse(
-        _stream_run(run_id),
+        _stream_run(run_id, skip),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -278,18 +505,21 @@ async def stop_run(run_id: str):
 
 
 @app.get("/api/runs")
-async def list_runs():
-    return {
-        "runs": [
-            {
-                "id": r.id,
-                "status": r.status,
-                "message": (r.message or "")[:60],
-                "events": len(r.events),
-            }
-            for r in RUNS.values()
-        ]
-    }
+async def list_runs(session_id: str | None = None):
+    """内存里最近的 run（可按会话过滤，前端切标签时用它接回后台任务）。"""
+    runs = [
+        {
+            "id": r.id,
+            "session_id": r.session_id,
+            "status": r.status,
+            "plan_mode": r.plan_mode,
+            "message": (r.message or "")[:60],
+            "events": len(r.events),
+        }
+        for r in RUNS.values()
+        if session_id is None or r.session_id == session_id
+    ]
+    return {"runs": runs}
 
 
 @app.get("/api/screenshot")
@@ -312,11 +542,15 @@ async def screenshot():
 
 
 @app.get("/api/files")
-async def list_files(path: str | None = None):
-    """List a working directory: sandbox file API, or local scandir when degraded."""
+async def list_files(path: str | None = None, session_id: str | None = None):
+    """List a working directory: sandbox file API, or local scandir when degraded.
+
+    不传 path 时默认列该会话的子目录（产物按会话拆，不传 session_id 就退回根目录）。
+    """
+    sid = session_id if valid_session_id(session_id) else None
     if not sandbox_reachable():
         root = local_workspace()
-        target = Path(path).resolve() if path else root
+        target = Path(path).resolve() if path else Path(_working_dir(sid))
         if not target.is_relative_to(root):
             raise HTTPException(status_code=400, detail="path must be inside the local workspace")
 
@@ -347,10 +581,16 @@ async def list_files(path: str | None = None):
             raise HTTPException(status_code=503, detail=f"list failed: {exc}") from exc
 
     client = app.state.client
-    path = path or SANDBOX_WORKING_DIR
+    path = path or _working_dir(sid)
 
     def _ls() -> list[dict]:
-        resp = client.file.list_path(path=path, include_size=True)
+        try:
+            resp = client.file.list_path(path=path, include_size=True)
+        except Exception as exc:
+            # 会话还没跑过任务时子目录不存在：当空目录看，不要把文件面板打成 503
+            if "does not exist" in str(exc):
+                return []
+            raise
         items = []
         for f in getattr(resp.data, "files", None) or []:
             full = f.path

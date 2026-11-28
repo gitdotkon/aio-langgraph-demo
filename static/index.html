@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <title>AIO DeepAgents · Agent 交互界面</title>
 <style>
   /* ============ 主题变量（Apple 浅色，参考 apple.com.cn） ============ */
@@ -38,20 +38,28 @@
     font-size: 13px;
     line-height: 1.55;
     -webkit-font-smoothing: antialiased;
+    -webkit-text-size-adjust: 100%;  /* 阻止 iOS 横屏时自行放大字号 */
   }
 
   /* ============ 应用骨架布局 ============ */
   .c-app {
     display: grid;
     grid-template-rows: auto 1fr;
+    /* minmax(0,1fr)：否则隐式 auto 列会按子项 min-content 开宽，nowrap 徽标文本会把整页撑出横向滚动 */
+    grid-template-columns: minmax(0, 1fr);
+    /* 100dvh：避开移动端浏览器工具栏吃掉的高度（100vh 在 iOS 上大于可视区） */
     height: 100vh;
+    height: 100dvh;
   }
 
   .c-app__header {
     display: flex;
     align-items: center;
     gap: 12px;
+    min-width: 0;
     padding: 10px 22px;
+    padding-left: max(22px, env(safe-area-inset-left));
+    padding-right: max(22px, env(safe-area-inset-right));
     background: rgba(255, 255, 255, .82);
     backdrop-filter: saturate(180%) blur(20px);
     -webkit-backdrop-filter: saturate(180%) blur(20px);
@@ -64,12 +72,40 @@
     display: grid; place-items: center;
     font-weight: 700; color: var(--c-fg); font-size: 13px;
   }
-  .c-app__title { font-size: 13px; font-weight: 600; margin: 0; letter-spacing: .01em; }
+  .c-app__title { font-size: 13px; font-weight: 600; margin: 0; letter-spacing: .01em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .c-app__meta {
     margin-left: auto;
     font-size: 11px;
     color: var(--c-fg-muted);
     font-family: var(--c-mono);
+    /* 徽标文本可能很长（降级原因 + 工作目录）：全宽度下都可收缩+省略号，完整内容存 title */
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 窄屏视图切换器（对话 / 面板）：桌面隐藏，≤900px 显示 */
+  .c-viewswitch {
+    display: none;
+    flex: none;
+    gap: 2px;
+    padding: 2px;
+    margin-left: 4px;
+    background: var(--c-surface-2);
+    border-radius: 980px;
+  }
+  .c-viewswitch__btn {
+    appearance: none; border: 0; background: transparent;
+    color: var(--c-fg-muted); font: inherit; font-size: 12px; font-weight: 500;
+    padding: 5px 12px; border-radius: 980px; cursor: pointer; white-space: nowrap;
+    transition: background .15s ease, color .15s ease;
+  }
+  .c-viewswitch__btn:hover { color: var(--c-fg); }
+  .c-viewswitch__btn:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; }
+  .c-viewswitch__btn--active {
+    background: #ffffff; color: var(--c-fg); font-weight: 600;
+    box-shadow: 0 1px 5px rgba(0, 0, 0, .12);
   }
 
   .c-app__body {
@@ -102,10 +138,7 @@
   .c-app--resizing { user-select: none; cursor: col-resize; }
   .c-app--resizing iframe { pointer-events: none; }  /* 拖拽时不让预览 iframe 抢指针 */
 
-  @media (max-width: 900px) {
-    .c-app__body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
-    .c-splitter { display: none; }
-  }
+  /* 响应式规则集中写在样式表末尾（见「响应式布局」一节）：>900px 双栏，≤900px 视图切换 */
 
   /* ============ 聊天面板 ============ */
   .c-chat {
@@ -451,37 +484,202 @@
   .c-a2ui__unknown { font-size: 11px; color: var(--c-fg-muted); font-style: italic; }
   .c-a2ui--submitted { opacity: .72; }
   .c-a2ui--submitted button, .c-a2ui--submitted input, .c-a2ui--submitted select, .c-a2ui--submitted textarea { pointer-events: none; }
+
+  /* ============ 会话标签栏 ============ */
+  /* 一个会话一个标签：标题截断 + 运行中小圆点 + 关闭；最右「＋」新建。
+     横向自身滚动，不换行，避免标签多了把聊天区顶下去。 */
+  .c-sessions {
+    flex: none;
+    display: flex; align-items: center; gap: 6px;
+    padding: 8px 16px 0; background: var(--c-surface);
+  }
+  .c-sessions__scroll {
+    display: flex; gap: 6px; overflow-x: auto; overscroll-behavior: contain;
+    scrollbar-width: thin; padding-bottom: 2px; min-width: 0;
+  }
+  .c-session {
+    flex: none; display: inline-flex; align-items: center; gap: 6px;
+    max-width: 190px; height: 30px; padding: 0 8px 0 11px;
+    border: 1px solid var(--c-border); border-bottom: none; border-radius: 10px 10px 0 0;
+    background: var(--c-bg); color: var(--c-fg-muted);
+    font: inherit; font-size: 12px; cursor: pointer;
+  }
+  .c-session:hover { color: var(--c-fg); background: #fff; }
+  .c-session:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; }
+  .c-session--active {
+    color: var(--c-fg); font-weight: 600; background: var(--c-bg);
+    border-color: var(--c-border); box-shadow: 0 -1px 0 var(--c-primary) inset;
+  }
+  .c-session__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .c-session__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c-primary); flex: none; animation: c-blink 1.2s infinite; }
+  .c-session__close {
+    flex: none; border: 0; background: none; color: inherit; cursor: pointer;
+    font-size: 13px; line-height: 1; padding: 2px 3px; border-radius: 6px; opacity: .55;
+  }
+  .c-session__close:hover { opacity: 1; background: var(--c-surface-2); }
+  .c-session__close:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 1px; opacity: 1; }
+  .c-sessions__add {
+    flex: none; width: 30px; height: 30px; border: 1px dashed var(--c-border);
+    border-radius: 10px; background: none; color: var(--c-fg-muted); font-size: 15px;
+    cursor: pointer; line-height: 1;
+  }
+  .c-sessions__add:hover { color: var(--c-primary); border-color: var(--c-primary); background: #fff; }
+  .c-sessions__add:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; }
+  .c-sessions__hint { font-size: 11px; color: var(--c-fg-muted); margin-left: auto; white-space: nowrap; }
+
+  /* 运行态提示条：运行中锁输入、转后台后留痕，都靠这一条说明白 */
+  .c-statebar {
+    flex: none; display: flex; align-items: center; gap: 8px;
+    padding: 6px 18px; font-size: 11px; color: var(--c-fg-muted);
+    border-top: 1px solid var(--c-border); background: #fffaf0;
+  }
+  .c-statebar--bg { background: var(--c-surface); }
+  .c-statebar__dot { width: 7px; height: 7px; border-radius: 50%; background: #ff9f0a; flex: none; animation: c-blink 1.2s infinite; }
+  .c-statebar--bg .c-statebar__dot { background: var(--c-primary); }
+  .c-statebar__link { margin-left: auto; border: 0; background: none; color: var(--c-primary); font: inherit; font-size: 11px; cursor: pointer; padding: 2px 4px; border-radius: 6px; }
+  .c-statebar__link:hover { text-decoration: underline; }
+
+  /* 只读输入态：保留草稿但明告不可写，不只靠 placeholder 暗示 */
+  .c-composer__input[readonly] {
+    background: var(--c-surface-2); color: var(--c-fg-muted);
+    cursor: default; border-style: dashed;
+  }
+  .c-composer__input[readonly]:focus-visible { outline: none; border-color: var(--c-border); box-shadow: none; }
+
+  /* ============ 规划模式开关 ============ */
+  .c-btn--toggle { background: #fff; color: var(--c-fg-muted); border-color: var(--c-border); }
+  .c-btn--toggle[aria-pressed="true"] {
+    background: rgba(0, 113, 227, .1); color: var(--c-primary); border-color: var(--c-primary);
+  }
+
+  /* ============ 计划清单卡 ============ */
+  /* 状态全从事件流推导：done 划删除线、running 高亮，不额外让服务端记字段 */
+  .c-plan {
+    align-self: stretch; background: #fbfbfd; border: 1px solid var(--c-border);
+    border-radius: var(--c-radius-sm); padding: 10px 14px 11px;
+  }
+  .c-plan__head { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; margin-bottom: 7px; }
+  .c-plan__count { margin-left: auto; font-weight: 400; color: var(--c-fg-muted); font-size: 11px; }
+  .c-plan__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+  .c-plan__item {
+    display: flex; align-items: flex-start; gap: 8px;
+    font-size: 12px; color: var(--c-fg); border-radius: 8px; padding: 2px 4px;
+  }
+  .c-plan__box {
+    flex: none; width: 14px; height: 14px; margin-top: 2px; border-radius: 4px;
+    border: 1.5px solid var(--c-border); background: #fff; position: relative;
+  }
+  .c-plan__text { min-width: 0; word-break: break-word; }
+  .c-plan__item--running { background: rgba(0, 113, 227, .07); font-weight: 600; }
+  .c-plan__item--running .c-plan__box { border-color: var(--c-primary); animation: c-blink 1.2s infinite; }
+  .c-plan__item--done { color: var(--c-fg-muted); }
+  .c-plan__item--done .c-plan__text { text-decoration: line-through; text-decoration-thickness: 1px; }
+  .c-plan__item--done .c-plan__box { border-color: var(--c-ok); background: rgba(48, 209, 88, .16); }
+  .c-plan__item--done .c-plan__box::after { content: "✓"; position: absolute; inset: 0; font-size: 10px; line-height: 12px; text-align: center; color: #1a7f37; }
+  .c-plan__item--failed { color: var(--c-error); }
+  .c-plan__item--failed .c-plan__box { border-color: var(--c-error); background: #fff0ef; }
+  .c-plan__note { margin-top: 7px; font-size: 11px; color: var(--c-fg-muted); }
+
+  /* ============ 响应式布局 ============ */
+  /* >900px：左右双栏 + 拖拽分隔条（上面主样式）；≤900px：聊天/面板各占整屏，
+     由 body[data-view] 互斥显示，切换器在顶栏；≤480px 再叠一层手机密度与触控微调。 */
+  @media (max-width: 900px) {
+    .c-app__header { gap: 8px; padding: 8px 14px; }
+    .c-viewswitch { display: inline-flex; }
+    .c-app__body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+    .c-splitter { display: none; }
+    .c-chat, .c-panel { display: none; }
+    body[data-view="chat"] .c-chat { display: flex; }
+    body[data-view="panel"] .c-panel { display: flex; }
+    .c-composer { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+    .c-bgbar { max-height: 64px; }
+    .c-screen__view { padding: 10px; }
+    .c-msg { max-width: 100%; }
+  }
+
+  @media (max-width: 480px) {
+    /* 顶栏只留 logo + 模式徽标 + 切换器（会话 id 在手机上无意义，收进 title 提示） */
+    .c-app__title, .c-app__header #sessionMeta { display: none; }
+    .c-sessions { padding: 6px 12px 0; }
+    .c-session { max-width: 140px; height: 28px; font-size: 11px; }
+    .c-sessions__hint { display: none; }
+    .c-plan { padding: 9px 11px 10px; }
+    .c-chat__log { padding: 12px; gap: 10px; }
+    .c-msg { padding: 8px 12px; border-radius: 14px; }
+    /* 关键：可聚焦输入控件字号 <16px 时 iOS Safari 会强制放大整个页面 */
+    .c-composer__input,
+    .c-a2ui__field input[type="text"], .c-a2ui__field textarea, .c-a2ui__field select { font-size: 16px; }
+    /* 输入区折行：textarea 占整行，四个按钮第二行平分宽度 */
+    .c-composer { flex-wrap: wrap; gap: 8px; padding: 10px 12px; padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+    .c-composer__input { flex: 1 1 100%; min-height: 40px; }
+    .c-composer__actions { width: 100%; flex-wrap: wrap; gap: 6px; }
+    .c-composer__actions .c-btn { flex: 1 1 0; min-width: 0; height: 40px; padding: 6px 10px; justify-content: center; }
+    .c-composer__actions #send { flex-grow: 1.4; }
+    .c-composer__actions #planToggle { flex: 1 1 100%; order: -1; }
+    .c-tabs { padding: 8px 10px; gap: 2px; }
+    .c-files__bar, .c-screen__bar, .c-logs__bar { padding: 8px 12px; }
+    .c-files__path { font-size: 11px; }
+    .c-viewer--open { height: 72%; }
+    .c-detail__body { max-height: 190px; }
+    .c-bgbar { padding: 6px 12px; }
+    /* A2UI 卡片：窄屏下动作区改纵向，表单与按钮拉满宽度 */
+    .c-a2ui { padding: 10px 12px 12px; border-radius: 14px; }
+    .c-a2ui__actions { flex-direction: column; align-items: stretch; }
+    .c-a2ui__actions .c-btn { width: 100%; justify-content: center; }
+    .c-a2ui__form .c-btn { align-self: stretch; width: 100%; }
+  }
+
+  /* 触控设备：扩大点击热区，不依赖 hover 反馈 */
+  @media (hover: none) and (pointer: coarse) {
+    .c-btn { min-height: 40px; }
+    .c-viewer__head .c-btn, .c-logs__bar .c-btn { min-height: 0; }  /* 行内小按钮不受影响 */
+    .c-tree__row { padding: 7px 8px; }
+    .c-bgchip { padding: 6px 12px; min-height: 32px; }
+    .c-detail > summary { padding: 8px 11px; }
+    .c-tabs__btn, .c-viewswitch__btn { padding: 7px 12px; }
+  }
 </style>
 </head>
-<body>
+<body data-view="chat">
 <div class="c-app">
   <header class="c-app__header">
     <div class="c-app__logo" aria-hidden="true">AI</div>
     <h1 class="c-app__title">AIO Sandbox · DeepAgents 交互界面</h1>
     <span class="c-app__meta" id="sandboxMeta">sandbox: -</span>
     <span class="c-app__meta" id="sessionMeta" title="当前会话 id：同一会话内多轮对话共享上下文">会话 -</span>
+    <div class="c-viewswitch" role="group" aria-label="切换视图（窄屏专用）">
+      <button class="c-viewswitch__btn c-viewswitch__btn--active" id="viewChat" type="button" aria-pressed="true">💬 对话</button>
+      <button class="c-viewswitch__btn" id="viewPanel" type="button" aria-pressed="false" title="沙箱画面 / 文件 / 日志">🧩 面板</button>
+    </div>
   </header>
 
   <div class="c-app__body">
     <!-- 左：聊天 -->
     <section class="c-chat" aria-label="对话">
+      <div class="c-sessions" aria-label="会话标签栏">
+        <div class="c-sessions__scroll" id="sessionTabs" role="tablist"></div>
+        <button class="c-sessions__add" id="newSession" type="button" title="新建会话（开一个新标签，旧会话继续在后台跑）" aria-label="新建会话">＋</button>
+        <button class="c-statebar__link c-sessions__hint" id="reopenClosed" type="button" hidden title="重开最近一个已关闭的会话（历史仍在磁盘里）"></button>
+      </div>
       <div class="c-chat__log" id="log">
         <div class="c-empty">
           <div class="c-empty__title">向 Agent 提问</div>
-          <div>输入任务，右侧实时查看沙箱浏览器画面。示例：直接留空发送即可运行默认市场调研任务。</div>
+          <div>输入任务，在「面板」里实时查看沙箱画面、文件与执行日志。示例：直接留空发送即可运行默认市场调研任务。</div>
         </div>
       </div>
       <div class="c-bgbar" id="bgbar" hidden></div>
+      <div class="c-statebar" id="statebar" hidden></div>
       <form class="c-composer" id="composer">
         <textarea
           class="c-composer__input" id="input" rows="1"
           placeholder="描述任务… Enter 发送 / Shift+Enter 换行"
           aria-label="消息输入"></textarea>
         <div class="c-composer__actions">
-          <button class="c-btn c-btn--ghost" id="newSession" type="button" title="清空对话并开启新会话（不再携带之前的上下文）">新会话</button>
+          <button class="c-btn c-btn--toggle" id="planToggle" type="button" aria-pressed="true"
+                  title="开启后 Agent 先输出编号计划再执行，进度会在计划清单里逐条划掉">🗒 先规划后执行</button>
           <button class="c-btn" id="send" type="submit">发送</button>
-          <button class="c-btn c-btn--danger" id="stop" type="button" disabled title="打断当前任务">停止</button>
-          <button class="c-btn c-btn--ghost" id="background" type="button" disabled title="转入后台继续运行">后台执行</button>
+          <button class="c-btn c-btn--danger" id="stop" type="button" disabled title="打断当前任务，恢复输入">打断</button>
+          <button class="c-btn c-btn--ghost" id="background" type="button" disabled title="不占用输入框，让任务在后台跑完">后台执行</button>
         </div>
       </form>
     </section>
@@ -559,18 +757,22 @@
   const sendBtn = document.getElementById("send");
   const empty = log.querySelector(".c-empty");
 
-  // ---- 会话与启动状态：一次 /api/config 拉取全部模式信息 ----
-  // 服务端启动时已显式探测沙箱可达性；这里同步模式徽标、会话 id、
-  // 默认任务与文件面板根路径（本地模式必须用服务端 working_dir，否则 400）。
-  let SESSION_ID = "-";
+  // ---- 会话与启动状态 ----
+  // 服务端启动时已显式探测沙箱可达性；这里同步模式徽标、默认任务与文件面板根路径
+  // （本地模式必须用服务端 working_dir，否则 400）。会话不再全局唯一：
+  // 标签栏一个会话一个标签，历史与开关状态全在 data/sessions/<sid>.jsonl 里。
   let DEFAULT_TASK = "";
+  let SESSIONS = [];      // /api/sessions 的前端镜像（含 running_run）
+  let CURRENT = null;     // 当前会话 id
+  const PLAN_MODE = {};   // sid -> 开关状态，与磁盘 last_plan_mode 同步
+  let DEFAULT_PLAN_MODE = true;  // 新会话的默认开关，取 /api/config.default_plan_mode
   const CONFIG_READY = fetch("/api/config").then(r => r.json()).then(c => {
     const meta = document.getElementById("sandboxMeta");
-    SESSION_ID = c.session_id || SESSION_ID;
     DEFAULT_TASK = c.default_task || DEFAULT_TASK;
     if (c.mode === "local") {
       const reason = c.sandbox_error ? "（" + c.sandbox_error.split(":")[0] + "）" : "";
       meta.textContent = "⚠ 本地模式（沙箱不可达" + reason + "）· 工作目录: " + (c.working_dir || "-");
+      meta.title = meta.textContent;  // 窄屏被省略号截断时，完整信息留在 title 里
       // 本地模式无沙箱桌面，禁用浏览器画面回显；文件面板改指向本地工作区
       const btn = document.getElementById("toggleScreen");
       if (btn) { btn.disabled = true; btn.textContent = "不可用"; }
@@ -579,9 +781,9 @@
       if (c.working_dir) ROOT_PATH = c.working_dir;
     } else {
       meta.textContent = "sandbox: " + c.sandbox_url + " · 沙箱模式";
+      meta.title = "会话数据目录: " + (c.sessions_root || "-");
     }
-    const sEl = document.getElementById("sessionMeta");
-    if (sEl) sEl.textContent = "会话 " + SESSION_ID;
+    DEFAULT_PLAN_MODE = c.default_plan_mode !== false;
   });
 
   // ---- 渲染辅助 ----
@@ -839,68 +1041,338 @@
   }
   function hideTyping() { if (typingEl) { typingEl.remove(); typingEl = null; } }
 
-  // ---- 处理一条 SSE 事件 ----
-  function handleEvent(data) {
-    let obj; try { obj = JSON.parse(data); } catch (e) { return; }
+  // ---- 渲染一条事件（历史重建与实时流走同一条路，两边长得不一样就是 bug）----
+  // quiet：从磁盘重建历史时不再往「日志跟踪」面板重复刷一遍
+  function renderEvent(obj, quiet) {
     hideTyping();  // 真实内容到达即收起打字指示
     if (obj.role === "user") {
       addUser(obj.content);
-      pushLog("send", "发送", obj.content);
+      if (!quiet) pushLog("send", "发送", obj.content);
     } else if (obj.role === "assistant") {
       addAssistant(obj.content);
-      if (obj.content) pushLog("ai", "Agent", obj.content);
+      if (obj.content && !quiet) pushLog("ai", "Agent", obj.content);
       (obj.tool_calls || []).forEach(tc => {
         addToolCallToCard(tc.name, tc.args);
-        pushLog("tool", "调用 " + tc.name, summarizeArgs(tc.args));
+        if (!quiet) pushLog("tool", "调用 " + tc.name, summarizeArgs(tc.args));
       });
     } else if (obj.role === "tool") {
       addToolResultToCard(obj.name, obj.content);
-      pushLog("result", "返回 " + obj.name, (obj.content || "").slice(0, 300));
+      if (!quiet) pushLog("result", "返回 " + obj.name, (obj.content || "").slice(0, 300));
     } else if (obj.role === "system") {
       addSystem(obj.content);
-      pushLog("ai", "系统", obj.content);
+      if (!quiet) pushLog("ai", "系统", obj.content);
     } else if (obj.role === "error") {
       addError(obj.content);
-      pushLog("error", "错误", obj.content);
+      if (!quiet) pushLog("error", "错误", obj.content);
     }
   }
 
-  // ================= 运行管理：前台/后台/停止 =================
+  // ---- 处理一条 SSE 事件：先记进当前 run 的缓冲（清单卡靠它推导）再渲染 ----
+  function handleEvent(data) {
+    let obj; try { obj = JSON.parse(data); } catch (e) { return; }
+    runEvents.push(obj);
+    renderEvent(obj, false);
+    syncPlan();
+  }
+
+  // ================= 计划清单卡（纯推导，不靠服务端记字段）=================
+  // 规则（设计文档 §5）：首条带有序列表的 assistant 消息生成清单；「✅ 步骤 N」划掉第 N 条；
+  // 工具事件把第一个 pending 置 running；收尾只把当前 running 标 done，其余留 pending；
+  // 中途改计划不重置清单；直接执行模式不出卡。
+  // 中文习惯写「1、甲」不带空格，而「1.5 倍」这种正文不能被误判成计划：
+  // 只有顿号/括号允许紧跟文字，点号必须跟空格。
+  const PLAN_ITEM_RE = /^\s*(\d+)(?:[.。]\s+|[、)）]\s*)\s*(.+?)\s*$/;
+  const STEP_DONE_RE = /✅\s*步骤\s*(\d+)/g;
+
+  function extractPlan(text) {
+    const items = [];
+    String(text || "").split(/\r?\n/).forEach(line => {
+      const m = line.match(PLAN_ITEM_RE);
+      if (m) { if (items.length < 9) items.push(m[2]); }
+      else if (items.length && line.trim()) items.push(null);  // 列表被正文打断 → 认为不是计划
+    });
+    const clean = items.filter(Boolean);
+    if (items.some(x => x === null) || clean.length < 2 || clean.length > 8) return null;
+    if (clean.some(s => s.length > 40)) return null;
+    return clean;
+  }
+
+  function derivePlanSteps(events, status) {
+    let steps = null, note = null;
+    const running = () => steps.find(s => s.state === "running");
+    const pending = () => steps.find(s => s.state === "pending");
+    events.forEach(ev => {
+      // 只从 Agent 正文与工具过程推导；system/error 是 UI 提示，不参与
+      if (ev.role !== "assistant" && ev.role !== "tool") return;
+      const text = ev.content || "";
+      if (ev.role === "assistant") {
+        const found = extractPlan(text);
+        if (found && !steps) {
+          steps = found.map((t, i) => ({ n: i + 1, text: t, state: "pending" }));
+        } else if (found && steps && /计划|调整|换成|改走/.test(text)) {
+          // 不重置清单，只追一句“Agent 改了计划”；正文里另一个编号列表不算
+          note = "Agent 调整了计划：" + found.join(" / ");
+        }
+        if (steps) {
+          let m;
+          STEP_DONE_RE.lastIndex = 0;
+          while ((m = STEP_DONE_RE.exec(text)) !== null) {
+            const n = parseInt(m[1], 10);
+            const hit = steps.find(s => s.n === n);
+            if (hit) hit.state = "done";
+            const r = running();
+            if (r && r.n < n) r.state = "done";  // 报到第 n 步，手里那条只能是漏报不是没做
+          }
+        }
+      }
+      const busy = ev.role === "tool" || (ev.tool_calls || []).length > 0;
+      if (steps && busy && !running()) {
+        const p = pending();
+        if (p) p.state = "running";
+      }
+    });
+    if (!steps) return null;
+    if (status && status !== "running" && status !== "cancelling") {
+      const r = running();
+      if (status === "done") {
+        if (r) r.state = "done";
+        if (pending()) note = (note ? note + " · " : "") + "部分步骤未逐条汇报";
+      } else if (r) {
+        r.state = "failed";
+      }
+    }
+    return { steps: steps, note: note };
+  }
+
+  function planCardNode() {
+    if (planCard) return;
+    planCard = el("div", "c-plan");
+    const head = el("div", "c-plan__head");
+    head.appendChild(el("span", null, "🗒 执行计划"));
+    planCount = el("span", "c-plan__count", "");
+    head.appendChild(planCount);
+    planList = el("div", "c-plan__list");
+    planNote = el("div", "c-plan__note", "");
+    planCard.append(head, planList, planNote);
+    log.appendChild(planCard);
+    return planCard;
+  }
+
+  // 每次事件到来都重推一遍整体状态：幂等，不需要额外同步机制
+  function syncPlan() {
+    if (PLAN_MODE[CURRENT] === false) return;
+    const derived = derivePlanSteps(runEvents, curRunStatus);
+    if (!derived) {
+      if (planCard) { planCard.remove(); planCard = null; }
+      return;
+    }
+    if (!planCard) planCardNode();
+    const done = derived.steps.filter(s => s.state === "done").length;
+    planCount.textContent = done + "/" + derived.steps.length;
+    planList.innerHTML = "";
+    derived.steps.forEach(s => {
+      const li = el("div", "c-plan__item c-plan__item--" + s.state);
+      li.appendChild(el("span", "c-plan__box"));
+      li.appendChild(el("span", "c-plan__text", s.n + ". " + s.text +
+        (s.state === "running" ? "（执行中）" : s.state === "failed" ? "（未完成）" : "")));
+      planList.appendChild(li);
+    });
+    planNote.textContent = derived.note || "";
+    planNote.hidden = !derived.note;
+    scrollBottom();
+  }
+
+  // ================= 会话标签栏 =================
+  const tabsEl = document.getElementById("sessionTabs");
+  const reopenBtn = document.getElementById("reopenClosed");
+  const planToggle = document.getElementById("planToggle");
+  const statebar = document.getElementById("statebar");
+
+  function titleOf(s) {
+    return (s.title || "").trim() || "会话 " + s.id.slice(0, 6);
+  }
+
+  async function loadSessions() {
+    try {
+      const r = await fetch("/api/sessions?include_closed=true");
+      if (r.ok) SESSIONS = (await r.json()).sessions || [];
+    } catch (_) {}
+    SESSIONS.forEach(s => {
+      if (PLAN_MODE[s.id] === undefined) PLAN_MODE[s.id] = s.last_plan_mode !== false;
+    });
+    renderTabs();
+    return SESSIONS.filter(s => !s.closed);
+  }
+
+  function renderTabs() {
+    const open = SESSIONS.filter(s => !s.closed);
+    tabsEl.innerHTML = "";
+    open.forEach(s => {
+      const b = el("div", "c-session" + (s.id === CURRENT ? " c-session--active" : ""));
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", s.id === CURRENT ? "true" : "false");
+      b.tabIndex = 0;
+      b.title = titleOf(s) + "\n" + s.id + " · " + (s.run_count || 0) + " 个任务" +
+        (s.running_run ? "\n任务 " + s.running_run + " 运行中" : "");
+      if (s.running_run) b.appendChild(el("span", "c-session__dot"));
+      b.appendChild(el("span", "c-session__title", titleOf(s)));
+      const x = el("button", "c-session__close", "✕");
+      x.type = "button";
+      x.title = "关闭标签（历史保留，可从右侧重开）";
+      x.setAttribute("aria-label", "关闭会话 " + titleOf(s));
+      x.addEventListener("click", ev => { ev.stopPropagation(); closeSession(s); });
+      b.appendChild(x);
+      b.addEventListener("click", () => { if (s.id !== CURRENT) switchSession(s.id); });
+      b.addEventListener("keydown", ev => {
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); switchSession(s.id); }
+      });
+      tabsEl.appendChild(b);
+    });
+    const closed = SESSIONS.filter(s => s.closed);
+    reopenBtn.hidden = !closed.length;
+    if (closed.length) reopenBtn.textContent = "重开已关闭(" + closed.length + ")";
+    const sEl = document.getElementById("sessionMeta");
+    if (sEl) {
+      sEl.textContent = CURRENT ? "会话 " + CURRENT : "无会话";
+      sEl.title = "同一会话内多轮对话共享上下文；刷新/重启后从磁盘接回";
+    }
+  }
+
+  async function createSession(opts) {
+    const o = opts || {};
+    try {
+      const r = await fetch("/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: o.title || "", plan_mode: o.plan_mode !== false }),
+      });
+      if (!r.ok) { addError("新建会话失败：HTTP " + r.status); return null; }
+      const s = (await r.json()).session;
+      PLAN_MODE[s.id] = s.last_plan_mode !== false;
+      await loadSessions();
+      return s;
+    } catch (e) { addError(String(e)); return null; }
+  }
+
+  async function patchSession(sid, body) {
+    try {
+      await fetch("/api/sessions/" + sid, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    } catch (_) {}
+  }
+
+  async function newSessionTab() {
+    const s = await createSession({ plan_mode: DEFAULT_PLAN_MODE });
+    if (s) await switchSession(s.id);
+  }
+
+  async function closeSession(s) {
+    if (s.running_run &&
+        !confirm("该会话还有任务在运行。关闭标签后任务会继续在后台跑完，确定？")) return;
+    await patchSession(s.id, { closed: true });
+    delete PLAN_MODE[s.id];
+    await loadSessions();
+    if (s.id !== CURRENT) return;
+    const rest = SESSIONS.filter(x => !x.closed);
+    if (rest.length) switchSession(rest[rest.length - 1].id);
+    else newSessionTab();
+  }
+
+  async function reopenLastClosed() {
+    const closed = SESSIONS.filter(s => s.closed)
+      .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
+    if (!closed.length) return;
+    await patchSession(closed[0].id, { closed: false });
+    await loadSessions();
+    switchSession(closed[0].id);
+  }
+
+  function syncPlanToggle() {
+    const on = PLAN_MODE[CURRENT] !== false;
+    planToggle.setAttribute("aria-pressed", on ? "true" : "false");
+    planToggle.textContent = on ? "🗒 先规划后执行" : "⚡ 直接执行";
+    planToggle.title = on
+      ? "本会话：Agent 先输出编号计划再执行，进度在计划卡里逐条划掉"
+      : "本会话：Agent 直接执行，不出计划清单（开关只影响新任务）";
+  }
+
+  // ================= 运行管理：三态输入 / 打断 / 后台 =================
   const stopBtn = document.getElementById("stop");
   const bgBtn = document.getElementById("background");
   const bgbar = document.getElementById("bgbar");
 
-  let currentRunId = null;
-  let es = null;         // EventSource
-  let attached = false;  // 是否有前台连接的运行
+  let currentRunId = null;   // 前台连着看的那个 run
+  let es = null;             // EventSource
+  let inputState = "idle";   // idle | running（锁输入）| background（可写 + 芯片）
+  let runEvents = [];        // 当前渲染中那个 run 的事件，清单卡的数据源
+  let curRunStatus = "running";
+  let renderedRunId = null;   // 聊天区最后渲染的那个 run
+  let planCard = null, planCount = null, planList = null, planNote = null;
 
-  function setRunningUI(on) {
-    attached = on;
-    stopBtn.disabled = !on;
-    bgBtn.disabled = !on;
-    sendBtn.textContent = on ? "运行中…" : "发送";
+  // 每个 run 一张执行细节卡，切会话/切 run 时重新开
+  let execCard = null, execSummary = null, execList = null, execN = 0;
+
+  function beginRunRender(runId) {
+    runEvents = [];
+    curRunStatus = "running";
+    renderedRunId = runId;
+    execCard = execSummary = execList = null; execN = 0;
+    planCard = planCount = planList = planNote = null;
   }
 
-  // 断开当前连接（不会停止后台任务）
+  // 三态：空闲 / 运行中（只读保留草稿）/ 已转后台（可写）
+  function setInputState(mode, runId) {
+    inputState = mode;
+    const locked = mode === "running";
+    input.readOnly = locked;
+    input.placeholder = locked
+      ? "本会话任务运行中…点「打断」重新输入，或「后台执行」/切到其他标签"
+      : "描述任务… Enter 发送 / Shift+Enter 换行";
+    sendBtn.disabled = locked;
+    sendBtn.textContent = locked ? "运行中…" : "发送";
+    stopBtn.disabled = mode === "idle";
+    bgBtn.disabled = !locked;
+    planToggle.disabled = locked;   // 协议已按计划模式注入，运行中改开关无意义
+    statebar.hidden = mode === "idle";
+    statebar.className = "c-statebar" + (mode === "background" ? " c-statebar--bg" : "");
+    statebar.innerHTML = "";
+    if (mode !== "idle") {
+      statebar.appendChild(el("span", "c-statebar__dot"));
+      statebar.appendChild(el("span", null, locked
+        ? "任务 " + runId + " 正在本会话运行，输入已锁定（打断后才能发新任务）"
+        : "任务 " + runId + " 已转后台继续运行，可输入新任务或开个新会话标签"));
+      const back = el("button", "c-statebar__link", "回到前台");
+      back.type = "button";
+      back.addEventListener("click", () => attach(runId));
+      statebar.appendChild(back);
+    }
+    renderTabs();
+  }
+
+  // 断开连接（不会停止后台任务）
   function detach() {
     if (es) { es.close(); es = null; }
     hideTyping();
-    setRunningUI(false);
   }
 
-  // 连接到某个 run：会话内追加到现有记录，再回放该 run 的事件
-  let execCard = null, execSummary = null, execList = null, execN = 0;
-  function attach(runId) {
-    if (runId === currentRunId && es) return;  // 重复点击同一芯片不重连
+  // 接回某个 run：聊天区已经是它的进度就不重画，从 runEvents.length 处续读
+  function attach(runId, opts) {
+    const o = opts || {};
+    if (runId === currentRunId && es) return;  // 重复点同一张芯片不重连
+    if (renderedRunId !== runId) beginRunRender(runId);
+    const skip = o.skip !== undefined ? o.skip : runEvents.length;
     detach();
     currentRunId = runId;
-    execCard = execSummary = execList = null; execN = 0;  // 每个 run 一张执行细节卡
-    if (log.querySelector(".c-msg")) {
-      addSystemNote("↩ 回到任务 " + runId + "（事件从头回放）");
+    curRunStatus = "running";
+    if (!o.fresh && log.querySelector(".c-msg")) {
+      addSystemNote("↩ 接回任务 " + runId + "（从第 " + skip + " 条事件续读）");
     }
     showTyping();
-    setRunningUI(true);
-    es = new EventSource("/api/runs/" + runId + "/stream");
+    setInputState("running", runId);
+    es = new EventSource("/api/runs/" + runId + "/stream?skip=" + skip);
     es.onmessage = (e) => handleEvent(e.data);
     es.addEventListener("end", (e) => {
       let st = "done"; try { st = JSON.parse(e.data).status; } catch (_) {}
@@ -912,28 +1384,61 @@
   function finishRun(status) {
     detach();
     currentRunId = null;
+    curRunStatus = status;
+    syncPlan();
+    setInputState("idle");
     if (status === "cancelled") addSystemNote("⏹ 任务已打断（已停止）");
     else if (status === "done") addSystemNote("✅ 任务完成");
+    else if (status === "error") addSystemNote("❌ 任务出错结束（见上方错误消息）");
     refreshFiles();
     pollRuns();
+    loadSessions();
+  }
+
+  // 从磁盘重建一个已结束 run 的聊天区（幂等：跟实时流同一条渲染函数）
+  function renderRun(run) {
+    beginRunRender(run.id);
+    (run.events || []).forEach(ev => {
+      runEvents.push(ev);
+      renderEvent(ev, true);
+    });
+    curRunStatus = run.status === "interrupted" ? "error" : (run.status || "done");
+    syncPlan();
+    if (run.status === "interrupted") {
+      addSystemNote("⚠ 任务 " + run.id + " 因服务重启中断，历史已保留，可继续追问");
+    }
+    planCard = null;
   }
 
   async function startRun(text) {
     const msg = (text || "").trim() || DEFAULT_TASK;
-    if (attached) { detach(); pollRuns(); }  // 旧任务自动转入后台
+    if (!CURRENT) { await newSessionTab(); }
+    const cur = SESSIONS.find(s => s.id === CURRENT);
+    if (cur && cur.running_run) {
+      addSystemNote("本会话还有任务在跑：点「打断」或「后台执行」，或开个新会话标签");
+      return;
+    }
     try {
       const r = await fetch("/api/runs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: msg, session_id: SESSION_ID }),
+        body: JSON.stringify({
+          message: msg, session_id: CURRENT, plan_mode: PLAN_MODE[CURRENT] !== false,
+        }),
       });
-      if (!r.ok) { addError("启动失败：HTTP " + r.status); setRunningUI(false); return; }
-      const { run_id } = await r.json();
+      if (r.status === 409) {
+        addSystemNote("服务端说本会话已有任务在运行（409），草稿已保留");
+        pollRuns();
+        return;
+      }
+      if (!r.ok) { addError("启动失败：HTTP " + r.status); return; }
+      const d = await r.json();
       input.value = ""; autoResize();
-      attach(run_id);
+      attach(d.run_id, { fresh: true });
       pollRuns();
+      loadSessions();
     } catch (e) {
-      addError(String(e)); setRunningUI(false);
+      addError(String(e)); setInputState(inputState === "running" ? "running" : "idle");
     }
   }
 
@@ -950,7 +1455,8 @@
     const id = currentRunId;
     detach();
     currentRunId = null;
-    addSystemNote("↪ 任务 " + id + " 已转入后台继续运行（点下方芯片可回到前台）");
+    setInputState("background", id);
+    addSystemNote("↪ 任务 " + id + " 已转入后台继续运行（点「回到前台」或芯片可接回）");
     pollRuns();
   }
 
@@ -961,13 +1467,14 @@
     log.appendChild(m); scrollBottom();
   }
 
-  // ---- 后台任务芯片 ----
+  // ---- 本会话的后台任务芯片（其他会话的看标签栏小圆点）----
   function statusLabel(s) {
     return { running: "运行中", cancelling: "停止中", cancelled: "已停止", done: "完成", error: "错误" }[s] || s;
   }
   async function pollRuns() {
+    if (!CURRENT) return;
     try {
-      const r = await fetch("/api/runs");
+      const r = await fetch("/api/runs?session_id=" + encodeURIComponent(CURRENT));
       if (!r.ok) return;
       renderChips((await r.json()).runs || []);
     } catch (_) {}
@@ -976,7 +1483,7 @@
     if (!runs.length) { bgbar.hidden = true; bgbar.innerHTML = ""; return; }
     bgbar.hidden = false;
     bgbar.innerHTML = "";
-    bgbar.appendChild(el("span", "c-bgbar__label", "任务："));
+    bgbar.appendChild(el("span", "c-bgbar__label", "本会话任务："));
     runs.forEach(run => {
       const chip = el("button", "c-bgchip c-bgchip--" + run.status + (run.id === currentRunId ? " c-bgchip--active" : ""));
       chip.type = "button";
@@ -988,9 +1495,22 @@
     });
   }
   setInterval(pollRuns, 2500);
+  setInterval(loadSessions, 8000);   // 其他会话跑完了，标签上的小圆点要跟着灭
 
   stopBtn.addEventListener("click", stopCurrent);
   bgBtn.addEventListener("click", toBackground);
+  document.getElementById("newSession").addEventListener("click", newSessionTab);
+  reopenBtn.addEventListener("click", reopenLastClosed);
+  planToggle.addEventListener("click", () => {
+    if (!CURRENT) return;
+    const next = PLAN_MODE[CURRENT] === false;
+    PLAN_MODE[CURRENT] = next;
+    syncPlanToggle();
+    patchSession(CURRENT, { plan_mode: next });
+    addSystemNote(next
+      ? "🗒 本会话已切回「先规划后执行」（下一条任务生效）"
+      : "⚡ 本会话已切到「直接执行」：不出计划清单（下一条任务生效）");
+  });
 
   // ---- 输入框交互 ----
   function autoResize() {
@@ -999,30 +1519,70 @@
   }
   input.addEventListener("input", autoResize);
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!input.readOnly) form.requestSubmit(); }
   });
   form.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (input.readOnly) return;
     startRun(input.value.trim());
   });
 
-  // ---- 新会话：重置服务端 thread 并清空聊天区 ----
+  // ---- 切会话：断连接不停任务，聊天区从磁盘重建 ----
   const EMPTY_HTML =
     '<div class="c-empty">' +
     '<div class="c-empty__title">向 Agent 提问</div>' +
-    "<div>输入任务，右侧实时查看沙箱浏览器画面。同一会话内多轮对话共享上下文；示例：直接留空发送即可运行默认市场调研任务。</div></div>";
-  document.getElementById("newSession").addEventListener("click", async () => {
-    if (attached) addSystemNote("请先停止或将当前任务转入后台，再开启新会话");
-    if (currentRunId) { detach(); currentRunId = null; pollRuns(); }
-    try {
-      const r = await fetch("/api/session/new", { method: "POST" });
-      if (r.ok) SESSION_ID = (await r.json()).session_id || SESSION_ID;
-    } catch (_) {}
+    "<div>输入任务，在「面板」里实时查看沙箱画面、文件与执行日志。示例：直接留空发送即可运行默认市场调研任务。</div></div>";
+
+  function clearLog() {
     log.innerHTML = EMPTY_HTML;
-    const sEl = document.getElementById("sessionMeta");
-    if (sEl) sEl.textContent = "会话 " + SESSION_ID;
-    addSystemNote("✨ 已开启新会话，不再携带之前的对话上下文");
-  });
+    beginRunRender(null);
+    setInputState("idle");
+    bgbar.hidden = true; bgbar.innerHTML = "";
+  }
+
+  async function switchSession(sid) {
+    if (!sid) return;
+    detach();
+    currentRunId = null;
+    CURRENT = sid;
+    clearLog();
+    renderTabs();
+    syncPlanToggle();
+    let d;
+    try {
+      const r = await fetch("/api/sessions/" + sid);
+      if (!r.ok) {
+        log.innerHTML = "";
+        addError("读取会话历史失败：HTTP " + r.status);
+        setInputState("idle");
+        return;
+      }
+      d = await r.json();
+    } catch (e) { log.innerHTML = ""; addError(String(e)); setInputState("idle"); return; }
+    PLAN_MODE[sid] = d.plan_mode !== false;
+    syncPlanToggle();
+    if (d.working_dir) ROOT_PATH = d.working_dir;   // 文件面板默认进本会话的子目录
+    log.innerHTML = "";
+    (d.runs || []).forEach(run => {
+      if (run.id === d.running_run) return;         // 还活着的 run 交给 attach 从头回放
+      renderRun(run);
+    });
+    if (d.corrupted_lines) addSystemNote("⚠ 历史里有 " + d.corrupted_lines + " 行无法解析，已跳过");
+    if (d.runs && d.runs.length) {
+      addSystemNote("↺ 已接回会话 " + sid + "（" + d.runs.length + " 个任务，历史从磁盘重建）");
+    }
+    setInputState("idle");
+    refreshFiles();
+    pollRuns();
+    if (d.running_run) attach(d.running_run, { skip: 0 });
+  }
+
+  // ---- 启动：等 config 拿模式，再拉会话列表并接回最近一次会话 ----
+  CONFIG_READY.then(loadSessions).then(async open => {
+    if (!open.length) { await newSessionTab(); return; }
+    const last = open.slice().sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))[0];
+    await switchSession(last.id);
+  }).catch(e => addError("初始化失败：" + e));
 
   // ---- 沙箱画面轮询 ----
   const img = document.getElementById("screenImg");
@@ -1032,6 +1592,7 @@
   let screenTimer = null, screenOn = false;
 
   async function pullFrame() {
+    if (!panelVisible()) return;   // 窄屏且当前在对话视图：不浪费请求
     try {
       const r = await fetch("/api/screenshot?ts=" + Date.now());
       if (!r.ok) throw new Error("HTTP " + r.status);
@@ -1276,6 +1837,7 @@
     row.classList.add("c-tree__row--active");
   }
   async function refreshFiles() {
+    if (!panelVisible()) return;   // 面板隐藏时跳过，切回面板时会补拉一次
     filesPath.textContent = ROOT_PATH;
     try {
       const files = await listDir(ROOT_PATH);
@@ -1359,6 +1921,25 @@
   document.getElementById("viewerOpen").addEventListener("click", () => {
     if (currentFile) openInSandbox(currentFile.path, currentFile.name);
   });
+
+  // ---- 窄屏视图切换（≤900px）：对话 / 面板各占整屏，互斥显示 ----
+  const viewChatBtn = document.getElementById("viewChat");
+  const viewPanelBtn = document.getElementById("viewPanel");
+  // 与 CSS 断点保持一致；不用 matchMedia 常量，避开启动早期调用的 TDZ 风险
+  function panelVisible() {
+    return window.innerWidth > 900 || document.body.dataset.view === "panel";
+  }
+  function setView(v) {
+    document.body.dataset.view = v;
+    viewChatBtn.classList.toggle("c-viewswitch__btn--active", v === "chat");
+    viewPanelBtn.classList.toggle("c-viewswitch__btn--active", v === "panel");
+    viewChatBtn.setAttribute("aria-pressed", String(v === "chat"));
+    viewPanelBtn.setAttribute("aria-pressed", String(v === "panel"));
+    if (v === "panel") { refreshFiles(); if (screenOn) pullFrame(); }  // 回到面板立即补一次数据
+  }
+  viewChatBtn.addEventListener("click", () => setView("chat"));
+  viewPanelBtn.addEventListener("click", () => setView("panel"));
+  // 拉宽回桌面后 body[data-view] 不再参与布局（媒体查询外无隐藏规则），无需重置
 
   // ---- 左右栏拖拽调宽 ----
   (function initSplitter() {

@@ -16,3 +16,10 @@ uv.lock.local
 
 # 沙箱不可达时的本地降级工作区
 local_workspace/
+
+# 会话数据（JSONL + index.json 是唯一真源，属运行期产物，不入库）
+data/
+
+# 前端验证截图 / 浏览器临时目录
+.verify_*.png
+.chrome-tmp/

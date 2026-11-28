@@ -13,7 +13,7 @@ DeepAgents Agent (LangGraph)
         ├── execute(cmd)       → client.shell.exec_command()
         ├── upload_files()     → client.file.write_file()
         └── download_files()   → client.file.download_file()
-            └── agent-sandbox SDK → AIO Sandbox HTTP API (konmini.local:8080)
+            └── agent-sandbox SDK → AIO Sandbox HTTP API (localhost:8080，本机容器)
 ```
 
 Agent 获得 write / edit / read / ls / glob / execute 等工具，
@@ -40,25 +40,27 @@ agent_core.py  # 系统提示词 / 模型 / Agent 构建（CLI 与 Web UI 共用
 
 ### 1. 启动 AIO Sandbox（需要 Docker）
 
-> 本项目当前接入局域网机器 `konmini.local` 上已运行的沙箱
-> （`.env` 中 `SANDBOX_URL=http://konmini.local:8080`）。
-> 若要换回本机容器，用下面任一命令启动，并把 `SANDBOX_URL` 改回 `http://localhost:8080`。
+> 本项目当前接入**本机 OrbStack/Docker 里运行的沙箱**：容器名 `aio-sandbox`，
+> `.env` 中 `SANDBOX_URL=http://localhost:8080`。
+> 若要用局域网机器上的沙箱，把 `SANDBOX_URL` 改成对应地址即可（注意 macOS 上
+> `.local` 域名可能被系统网络过滤拦截，curl/Python 连不通而浏览器能开，此时改用 IP）。
 
-国内用户：
+先确保 Docker 引擎在跑（OrbStack 不随开机自启）：`open -a OrbStack`。
+国内用户（加 `-d` 后台常驻，`--rm` 意味着停容器即丢 `/home/gem` 产物）：
 
 ```bash
-docker run --security-opt seccomp=unconfined --rm -it -p 127.0.0.1:8080:8080 \
+docker run -d --name aio-sandbox --security-opt seccomp=unconfined -p 127.0.0.1:8080:8080 \
   enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:latest
 ```
 
 国际用户：
 
 ```bash
-docker run --security-opt seccomp=unconfined --rm -it -p 127.0.0.1:8080:8080 \
+docker run -d --name aio-sandbox --security-opt seccomp=unconfined -p 127.0.0.1:8080:8080 \
   ghcr.io/agent-infra/sandbox:latest
 ```
 
-启动后浏览器打开 http://konmini.local:8080（本机容器则用 http://localhost:8080）
+启动后浏览器打开 http://localhost:8080
 可看到沙箱控制台（终端 / 浏览器 / VSCode）。
 
 ### 2. 安装依赖（需要 Python 3.12+，推荐 uv）
@@ -102,10 +104,10 @@ uv run uvicorn web_app:app --host 0.0.0.0 --port 7860
 ```
 
 - 左侧输入任务，实时流式显示 Agent 回复、工具调用与返回结果；沙箱不可达时会自动降级本地 runtime，消息流里会显示系统提示。
-- **先 Plan 后执行**：Agent 第一条回复先列出编号执行计划，随后不等确认自动逐步执行；中间不复述执行细节（工具调用/返回收进单张可折叠的「🛠 执行细节」卡），每步一行状态标记，最后简短总结与产物路径。
+- **先规划后执行 / 直接执行（开关）**：输入区有「🗒 先规划后执行 / ⚡ 直接执行」开关。开启时 Agent 第一条回复先列编号执行计划，随后不等确认自动逐步执行；聊天区会出**计划清单卡**，完成一条划掉一条、执行中那条高亮。中间执行细节收进单张可折叠的「🛠 执行细节」卡，最后简短总结与产物路径。
 - 右侧点击「开始」轮询回显沙箱内浏览器 / 桌面截图（`/api/screenshot`，仅沙箱模式可用，本地模式显示降级提示）。
-- 任务运行在服务端后台（`/api/runs`），支持**停止（打断）**、**后台执行**（断开后可从任务芯片重新接入回放），互不干扰。
-- **对话在同一会话内累积上下文**：多轮消息共享历史（LangGraph checkpointer，服务端 session），不是每次发送都开新对话；点输入区「新会话」可清空上下文重新开始。
+- **多会话标签栏**：顶部每个会话一个标签（运行中的标签有闪烁小圆点），互不干扰；新建会话开新标签，切标签不打断运行中的任务。任务运行在服务端后台（`/api/runs`），当前会话运行中会锁定输入，只能**打断**或转**后台执行**（转后台后可继续输入/开新会话，完成后从状态条回到前台）。
+- **会话历史全量持久化**：每个会话一份 JSONL（`./data/sessions/`）作为唯一真源，不再用内存/数据库 checkpointer；刷新页面或重启服务后能接回原会话继续问（上下文不丢）。服务重启遗留下的“运行中”任务会读作 `interrupted`，不影响发新任务。
 - **A2UI 生成式界面**：当需要你确认需求/做选择时，Agent 会直接回复一张可交互的表单或按钮卡片（声明式组件，非网页代码）；填好点提交即回传给 Agent，它会在同一会话里据此继续执行。
 
 默认任务：调研 AI 编程助手市场，生成 `/home/gem/report.md` 与单文件 `/home/gem/report.html`。
