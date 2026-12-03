@@ -64,6 +64,7 @@ POST /api/runs {message, session_id(必填), plan_mode} → 同会话已在跑�
 
 - 镜像：`enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:latest`（本地已有，镜像 ~9.3GB），Ubuntu 22.04 aarch64，容器内 Python **3.10.12**。
 - shell API（`client.shell.create_session(exec_dir="/home/gem")`）以用户 `gem` 运行，工作目录 `/home/gem`；`docker exec` 进去则是 root，两者别混用。（旧 `konmini.local` 实例记录为 v1.0.0.156）
+- **SDK HTTP 读超时 ≠ shell 超时**：`agent_sandbox.Sandbox` 默认 httpx 读超时仅 **60s**，而 `AIOSandboxBackend.execute` 给 shell 的预算是 `timeout=120 / hard_timeout=600`。慢命令（curl 慢站点）跑过 60s 时 HTTP 层会先抛 `ReadTimeout: timed out`（shell 其实还没到上限）。`create_client()` 已显式传 `timeout=SANDBOX_HTTP_TIMEOUT`（默认 660 = hard_timeout+余量），把切断权交还 shell 自己的超时。实测 `sleep 70` 命令修复后正常返回。
 - **外网出口可用**（实测容器内 `curl https://example.com` → 200 / ~2.6s），调研任务能真抓网页。⚠️ 旧 `konmini.local` 实例**无外网出口**（httpx Errno 101），Agent 会退化为凭模型知识写报告——换环境后要重新确认这一点。
 - 桌面 `DISPLAY=:99.0`（Xvnc:5900/noVNC:6080）；Chrome 在 `/opt/browser/chrome`（CDP 9222 默认未启动）；编辑器只有 `code-server`（:8200）+ vim/nano，**无 xdg-open**。
 - `client.browser_page.*` 高层 API 返回 404，只有 `browser.execute_action`（低层键鼠）和 `browser.screenshot` 可用。

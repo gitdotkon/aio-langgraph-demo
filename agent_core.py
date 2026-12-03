@@ -260,8 +260,15 @@ def sandbox_url() -> str:
 
 
 def create_client() -> Sandbox:
-    """Create a stateless AIO Sandbox SDK client."""
-    return Sandbox(base_url=sandbox_url())
+    """Create a stateless AIO Sandbox SDK client.
+
+    SDK 默认 httpx 读超时只有 60s，而 AIOSandboxBackend.execute 给 shell 的预算是
+    timeout=120 / hard_timeout=600：慢命令（curl 慢站点等）跑过 60s 时 HTTP 层会先
+    ReadTimeout，shell 其实还没到上限。这里把 HTTP 读超时抬到 hard_timeout+余量，
+    让切断权交还给 shell 自己的超时，而不是 HTTP 层误杀。
+    """
+    http_timeout = float(os.getenv("SANDBOX_HTTP_TIMEOUT", "660"))
+    return Sandbox(base_url=sandbox_url(), timeout=http_timeout)
 
 
 def build_model():
