@@ -98,6 +98,7 @@ def _session_from_file(path: Path) -> dict | None:
         "closed": True,
         "last_plan_mode": True,
         "run_count": 0,
+        "owner": "admin",  # 从文件反推无从知晓归属：旧数据一律归 admin
     }
     try:
         with path.open(encoding="utf-8") as fh:
@@ -170,8 +171,16 @@ def _find(data: dict, sid: str) -> dict | None:
 
 # ------------------------------------------------------------ 会话 CRUD
 
-def list_sessions(include_closed: bool = False) -> list[dict]:
-    """按 order 排列的会话元数据；`missing` 标记 index 有记录但文件已不在的会话。"""
+def _owner(meta: dict) -> str:
+    """生效归属：meta 无 owner 的旧会话一律视为 admin（免迁移脚本）。"""
+    return meta.get("owner") or "admin"
+
+
+def list_sessions(include_closed: bool = False, *, owner: str | None = None) -> list[dict]:
+    """按 order 排列的会话元数据；`missing` 标记 index 有记录但文件已不在的会话。
+
+    owner 非 None 时只返回该用户的会话（按生效 owner 比较）。
+    """
     data = _read_index()
     out = []
     for s in sorted(data["sessions"], key=lambda x: (x.get("order", 0), -_num(x.get("updated_at")))):
@@ -181,6 +190,9 @@ def list_sessions(include_closed: bool = False) -> list[dict]:
             continue
         item = dict(s)
         item.setdefault("run_count", 0)
+        item["owner"] = _owner(item)
+        if owner is not None and item["owner"] != owner:
+            continue
         item["missing"] = not _session_file(item["id"]).exists()
         out.append(item)
     return out
@@ -189,10 +201,14 @@ def list_sessions(include_closed: bool = False) -> list[dict]:
 def get_session(sid: str) -> dict | None:
     data = _read_index()
     s = _find(data, sid)
-    return dict(s) if s else None
+    if not s:
+        return None
+    item = dict(s)
+    item["owner"] = _owner(item)
+    return item
 
 
-def create_session(title: str = "", *, plan_mode: bool = True) -> dict:
+def create_session(title: str = "", *, plan_mode: bool = True, owner: str = "admin") -> dict:
     sid = new_session_id()
     now = time.time()
     with _index_lock:
@@ -207,6 +223,7 @@ def create_session(title: str = "", *, plan_mode: bool = True) -> dict:
             "closed": False,
             "last_plan_mode": bool(plan_mode),
             "run_count": 0,
+            "owner": owner,
         }
         data["sessions"].append(meta)
         _write_index(data)

@@ -140,6 +140,27 @@ check("缺 tool_call_id 的 tool 消息不进气泡历史", [m["role"] for m in 
 check("system/error 不进模型历史",
       ss.rebuild_message_dicts([{"t": "event", "event": {"role": "system", "content": "降级"}}]) == [])
 
+# ------------------------------------------------------------------ 会话归属
+case("会话归属 owner")
+sa = ss.create_session(owner="alice")["id"]
+sb = ss.create_session(owner="bob")["id"]
+check("owner 落进 meta", ss.get_session(sa)["owner"] == "alice")
+check("按 owner 过滤", [x["id"] for x in ss.list_sessions(owner="alice")] == [sa])
+check("默认 owner 是 admin", ss.create_session()["owner"] == "admin")
+ss.update_session(sa, owner="bob")
+check("update 改不动 owner（防提权）", ss.get_session(sa)["owner"] == "alice")
+# 旧数据兜底：手工抹掉 index 里的 owner
+idx = json.loads((Path(tmp) / "index.json").read_text(encoding="utf-8"))
+for s in idx["sessions"]:
+    if s["id"] == sa:
+        s.pop("owner", None)
+(Path(tmp) / "index.json").write_text(json.dumps(idx), encoding="utf-8")
+check("无 owner 旧会话视为 admin", ss.get_session(sa)["owner"] == "admin")
+check("过滤时旧会话归 admin", any(x["id"] == sa for x in ss.list_sessions(owner="admin")))
+# index 整个损坏 → 从 jsonl 重建也补 owner
+(Path(tmp) / "index.json").write_text("{ broken", encoding="utf-8")
+check("重建后 owner 兜底 admin", ss.get_session(sa)["owner"] == "admin")
+
 # --------------------------------------------------------------------- 删除
 case("delete_session")
 check("删除返回 True", ss.delete_session(sid2) is True)
