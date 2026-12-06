@@ -27,9 +27,12 @@ os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,konmini.local")
 # 沙箱模式下的 Agent 工作目录
 SANDBOX_WORKING_DIR = "/home/gem"
 
-# 系统提示词模板：{WORKDIR} 替换为实际工作目录，{PROTOCOL} 按执行模式注入，{METHOD3} 仅沙箱模式注入
+# 系统提示词模板：{WORKDIR} 替换为实际工作目录，{CONTEXT} 注入三层企业上下文（空则整段移除），
+# {PROTOCOL} 按执行模式注入，{METHOD3} 仅沙箱模式注入
 _SYSTEM_PROMPT = """You are a market research analyst with sandbox access.
 Your working directory is {WORKDIR}. Write files there.
+
+{CONTEXT}
 
 {PROTOCOL}
 
@@ -175,10 +178,19 @@ def build_system_prompt(
     *,
     sandbox_mode: bool = True,
     plan_mode: bool = True,
+    context_block: str = "",
 ) -> str:
-    """按工作目录、运行模式与执行模式生成系统提示词。"""
+    """按工作目录、运行模式与执行模式生成系统提示词。
+
+    context_block（三层企业上下文，见 context.py）插在角色描述之后、执行协议
+    之前；不传时输出与旧版逐字节一致（CLI/测试兼容）。
+    """
     protocol = _PROTOCOL_PLAN if plan_mode else _PROTOCOL_DIRECT
     prompt = _SYSTEM_PROMPT.replace("{WORKDIR}", working_dir)
+    if context_block:
+        prompt = prompt.replace("{CONTEXT}", context_block)
+    else:
+        prompt = prompt.replace("{CONTEXT}\n\n", "")
     prompt = prompt.replace("{PROTOCOL}", protocol)
     return prompt.replace("{METHOD3}", _BROWSER_METHOD if sandbox_mode else "")
 
@@ -353,16 +365,18 @@ def messages_from_dicts(dicts: list[dict]) -> list:
     return out
 
 
-def create_agent(backend, *, plan_mode: bool = True):
+def create_agent(backend, *, plan_mode: bool = True, context_block: str = ""):
     """创建 DeepAgents 深度智能体；系统提示词随后端模式与执行模式自动调整。
 
     不再传 checkpointer：会话历史由 session_store 落盘，调用方在入参 messages 里
     直接携带重建好的历史消息（见 messages_from_dicts）。
+    context_block 透传给 build_system_prompt（每次 run 由调用方重建）。
     """
     sandbox_mode = getattr(backend, "mode", "sandbox") == "sandbox"
     return create_deep_agent(
         system_prompt=build_system_prompt(
-            backend.working_dir, sandbox_mode=sandbox_mode, plan_mode=plan_mode
+            backend.working_dir, sandbox_mode=sandbox_mode, plan_mode=plan_mode,
+            context_block=context_block,
         ),
         model=build_model(),
         backend=backend,
