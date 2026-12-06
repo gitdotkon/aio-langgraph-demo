@@ -23,3 +23,6 @@ data/
 # 前端验证截图 / 浏览器临时目录
 .verify_*.png
 .chrome-tmp/
+
+# Superpowers SDD 执行工作区（ledger/briefs/review 包，属过程产物）
+.superpowers/
