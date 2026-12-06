@@ -93,9 +93,9 @@ class _FakeAgent:
         yield emit(AIMessage(content="全部完成，产物在工作目录里。"))
 
 
-web_app.open_backend = lambda client=None, session_id=None: _FakeBackend(session_id)
+web_app.open_backend = lambda client=None, session_id=None, *, user=None: _FakeBackend(session_id)
 web_app.sandbox_reachable = lambda: False
-web_app.create_agent = lambda backend, *, plan_mode: _FakeAgent(backend, plan_mode)
+web_app.create_agent = lambda backend, *, plan_mode, context_block="": _FakeAgent(backend, plan_mode)
 
 
 if __name__ == "__main__":

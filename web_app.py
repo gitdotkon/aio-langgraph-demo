@@ -31,6 +31,7 @@ load_dotenv()
 import auth  # noqa: E402
 import platform_store  # noqa: E402
 from auth import current_user, require_admin  # noqa: E402
+from context import build_context_block  # noqa: E402
 
 from agent_core import (  # noqa: E402
     SANDBOX_WORKING_DIR,
@@ -379,8 +380,15 @@ async def _execute_run(run: _Run):
         })
         await _emit(run, {"role": "user", "content": run.message})
 
-        # open_backend 优先沙箱，连不通自动降级 LocalShellBackend（本地 runtime）
-        backend = await asyncio.to_thread(open_backend, client, run.session_id)
+        # 三层 context 每次 run 按会话 owner 重建（管理员改了企业 context 下一 run 即生效）；
+        # 注入只进系统提示词，不落会话 JSONL（它不是会话事实）
+        user = await asyncio.to_thread(platform_store.get_user, run.owner)
+        company = await asyncio.to_thread(platform_store.get_company)
+        context_block = build_context_block(user, company)
+
+        # open_backend 优先沙箱，连不通自动降级 LocalShellBackend（本地 runtime）；
+        # user 传入使两种模式都过 policy 硬拦截钩子
+        backend = await asyncio.to_thread(open_backend, client, run.session_id, user=user)
         run.working_dir = getattr(backend, "working_dir", "") or run.working_dir
         if getattr(backend, "mode", "sandbox") == "local":
             await _emit(run, {
@@ -395,7 +403,7 @@ async def _execute_run(run: _Run):
             history.append({"role": "user", "content": run.message})
         messages = messages_from_dicts(history)
 
-        agent = create_agent(backend, plan_mode=run.plan_mode)
+        agent = create_agent(backend, plan_mode=run.plan_mode, context_block=context_block)
         # stream_mode="values" 连初始状态一起往外发，第一个 chunk 里就是我们传进去的
         # 整段历史；seen 从输入长度起算，否则上一轮的 AI/工具消息会被当新事件重复落盘。
         seen = len(messages)

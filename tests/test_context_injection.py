@@ -58,5 +58,106 @@ check("不传 context 与旧行为一致（无占位符残留）", "{CONTEXT}" n
 check("不传时无企业段", "企业上下文" not in p0)
 check("无 context 残留占位", "{CONTEXT}" not in p)
 
+# ============================================================ run / CLI 注入段
+import os  # noqa: E402
+import tempfile  # noqa: E402
+import time  # noqa: E402
+
+SESSIONS_TMP = tempfile.mkdtemp(prefix="ctx-inject-")
+os.environ["SESSIONS_DIR"] = SESSIONS_TMP
+os.environ["PLATFORM_DIR"] = tempfile.mkdtemp(prefix="ctx-platform-")
+os.environ["ADMIN_INITIAL_PASSWORD"] = "test-admin-pass"
+os.environ["LOCAL_WORKSPACE_DIR"] = str(Path(SESSIONS_TMP) / "workspace")
+
+import web_app  # noqa: E402
+import platform_store as ps  # noqa: E402
+from policy import wrap_backend  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from langchain_core.messages import AIMessage  # noqa: E402
+
+
+class _FakeBackend:
+    mode = "local"
+    working_dir = str(Path(SESSIONS_TMP) / "workspace")
+
+    def close(self):
+        pass
+
+
+class _FakeAgent:
+    async def astream(self, inp, **kwargs):
+        base = list(inp["messages"])
+        final = AIMessage(content="总结见 report.md")
+        yield {"messages": base + [final]}
+
+
+captured = {}
+
+
+def fake_create_agent(backend, *, plan_mode, context_block=""):
+    captured["block"] = context_block
+    captured["backend"] = backend
+    return _FakeAgent()
+
+
+web_app.open_backend = lambda client=None, session_id=None, *, user=None: wrap_backend(_FakeBackend(), user)
+web_app.sandbox_reachable = lambda: False
+web_app.create_agent = fake_create_agent
+
+
+def wait_done(client, run_id: str, timeout: float = 5.0) -> str:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for item in client.get("/api/runs").json()["runs"]:
+            if item["id"] == run_id and item["status"] != "running":
+                return item["status"]
+        time.sleep(0.05)
+    return "timeout"
+
+
+case("run 注入管道")
+with TestClient(web_app.app) as admin:
+    admin.post("/api/auth/login", json={"username": "admin", "password": "test-admin-pass"})
+    admin.post("/api/admin/users", json={"username": "alice", "password": "alice-pass",
+        "org": {"display_name": "张三", "title": "财务经理", "department": "财务部",
+                "permissions": ["查看财务报表"]}})
+    ps.set_personal("alice", "报告写简短点；代码用 Python")
+    ps.set_company(name="示例科技有限公司", industry="软件/互联网")
+    # alice 必须进 with（持久 portal）：否则 POST /api/runs 的请求级事件循环
+    # 一结束，后台 run 任务就被取消（run_end=cancelled）
+    with TestClient(web_app.app) as alice:
+        alice.post("/api/auth/login", json={"username": "alice", "password": "alice-pass"})
+        sid = alice.post("/api/sessions", json={"title": "注入验证"}).json()["session"]["id"]
+        rid = alice.post("/api/runs", json={"message": "调研任务", "session_id": sid}).json()["run_id"]
+        check("注入验证 run 跑完", wait_done(alice, rid) == "done")
+        check("run 注入企业 context", "示例科技有限公司" in captured["block"])
+        check("run 注入组织身份", "财务经理" in captured["block"])
+        check("run 注入个人偏好", "报告写简短点" in captured["block"])
+        raw = (Path(SESSIONS_TMP) / f"{sid}.jsonl").read_text(encoding="utf-8")
+        check("企业 context 不落 JSONL", "示例科技有限公司" not in raw)
+        check("个人偏好不落 JSONL", "报告写简短点" not in raw)
+        # admin 改 company 后下一次 run 即生效（无缓存）
+        ps.set_company(name="改名后的公司")
+        rid2 = alice.post("/api/runs", json={"message": "第二个任务", "session_id": sid}).json()["run_id"]
+        check("第二个 run 跑完", wait_done(alice, rid2) == "done")
+        check("改 company 下一 run 即生效", "改名后的公司" in captured["block"])
+        # backend 已过 policy 钩子（local 模式）
+        check("run 的 backend 带硬拦截", captured["backend"].execute("rm -rf /").exit_code == 1)
+
+case("CLI 身份")
+import main  # noqa: E402
+
+check("CLI 默认 admin", main.load_cli_user()["username"] == "admin")
+os.environ["CLI_USER"] = "alice"
+check("CLI_USER 指定用户", main.load_cli_user()["username"] == "alice")
+os.environ["CLI_USER"] = "ghost"
+try:
+    main.load_cli_user()
+    ok = False
+except SystemExit:
+    ok = True
+check("CLI_USER 不存在报错退出", ok)
+del os.environ["CLI_USER"]
+
 print("\n" + ("全部通过" if not FAILURES else f"{len(FAILURES)} 条失败: {FAILURES}"))
 sys.exit(1 if FAILURES else 0)
