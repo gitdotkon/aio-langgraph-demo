@@ -21,6 +21,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from policy import wrap_backend
 from sandbox_backend import AIOSandboxBackend
 from session_store import valid_session_id
+from agent_templates import DEFAULT_TEMPLATE_ID, AgentTemplate, get_template
 
 # 确保访问沙箱（localhost / konmini.local）时绕过系统代理
 os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,konmini.local")
@@ -28,9 +29,10 @@ os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,konmini.local")
 # 沙箱模式下的 Agent 工作目录
 SANDBOX_WORKING_DIR = "/home/gem"
 
-# 系统提示词模板：{WORKDIR} 替换为实际工作目录，{CONTEXT} 注入三层企业上下文（空则整段移除），
-# {PROTOCOL} 按执行模式注入，{METHOD3} 仅沙箱模式注入
-_SYSTEM_PROMPT = """You are a market research analyst with sandbox access.
+# 平台提示词骨架：定位文本（角色/workflow/产物契约）走 agent_templates 插槽，
+# 平台只留执行协议/A2UI/沙箱能力段（Method 1/2/3 内联于骨架，属平台能力）。
+# 插槽顺序：{ROLE}→{WORKDIR}→{CONTEXT}→{PROTOCOL}→A2UI→能力段→{WORKFLOW}→{ARTIFACTS}
+_PLATFORM_PROMPT = """{ROLE}
 Your working directory is {WORKDIR}. Write files there.
 
 {CONTEXT}
@@ -48,9 +50,9 @@ Your working directory is {WORKDIR}. Write files there.
 - {"type":"status","state":"ok|warn|error","text":".."}   状态条
 - {"type":"list","items":["第一项","第二项"]}   列表
 - {"type":"table","columns":["A","B"],"rows":[["1","2"],["3","4"]]}   表格
-- {"type":"button","label":"开始调研","action":"start","value":"按默认方案"}   动作按钮
+- {"type":"button","label":"开始执行","action":"start","value":"按默认方案"}   动作按钮
 - {"type":"form","action":"submit_scope","submitLabel":"提交并继续","fields":[
-     {"name":"market","label":"目标市场","type":"text|textarea|select|checkbox",
+     {"name":"market","label":"目标范围","type":"text|textarea|select|checkbox",
       "options":["美股","A股"],"required":true,"placeholder":"可留空"}]}   表单
 
 块格式：{"components":[ 组件1, 组件2, ... ]}（可解析 JSON，不超过 6 个组件、
@@ -108,28 +110,9 @@ print(text[:3000])
 ```
 
 {METHOD3}
-Workflow for market research（按上述执行协议进行）:
-1. Fetch search results and web pages with httpx/curl
-2. Extract and analyze content from multiple sources
-3. Cross-reference data for accuracy
-4. Write a structured market research report to {WORKDIR}/report.md
-5. Convert the report into a styled single-file HTML page and save it as
-   {WORKDIR}/report.html
+{WORKFLOW}
 
-## HTML report requirements (follow these conventions strictly)
-- Single self-contained file: all CSS in one embedded <style> block;
-  NO external CSS frameworks, JS libraries, font/icon CDNs.
-- BEM class naming with a `c-` prefix to avoid style collisions
-  (e.g. `.c-report__title`, `.c-report__section`, `.c-table--pricing`).
-- Theme via CSS variables on `:root` (`--c-primary`, `--c-bg`, `--c-fg`,
-  `--c-radius`, ...); cover all colors, radii and spacing.
-- Semantic structure: header / nav (table of contents with anchor links) /
-  main sections / pricing comparison tables / footer (source list + date).
-- Accessible: visible :focus-visible styles, proper table markup
-  (<table>, <th scope="col">), aria-label on icon-only controls.
-- Mobile friendly: max-width container with relative units, responsive
-  tables (overflow-x wrapper).
-- Always save BOTH files: {WORKDIR}/report.md AND {WORKDIR}/report.html"""
+{ARTIFACTS}"""
 
 # 沙箱模式专属：浏览器截图段（本地降级时没有沙箱桌面，整段移除）
 _BROWSER_METHOD = """## Method 3: Browser screenshot (for visual verification)
@@ -146,15 +129,6 @@ result = client.browser.screenshot()
 ```
 
 """
-
-# CLI 与 UI 在未提供输入时使用的默认任务模板（执行模式由系统提示词的 {PROTOCOL} 决定，这里不重复）
-_DEFAULT_TASK = (
-    "请对 AI 编程助手市场进行调研（如 Cursor、GitHub Copilot、Windsurf 等产品），"
-    "包括市场规模、主要玩家、产品特点、定价策略和竞争格局。"
-    "使用浏览器搜索相关资料。"
-    "先将调研报告保存到 {WORKDIR}/report.md，"
-    "再按系统提示中的 HTML 规范生成排版精美的单文件报告，保存到 {WORKDIR}/report.html。"
-)
 
 # 先规划后执行：计划同时是前端进度清单的锚点，所以「✅ 步骤 N」必须与编号对齐
 _PROTOCOL_PLAN = """## 执行协议：先 Plan，后执行（严格遵守）
@@ -180,14 +154,19 @@ def build_system_prompt(
     sandbox_mode: bool = True,
     plan_mode: bool = True,
     context_block: str = "",
+    template: AgentTemplate | None = None,
 ) -> str:
-    """按工作目录、运行模式与执行模式生成系统提示词。
+    """按工作目录、运行模式、执行模式与定位模板生成系统提示词。
 
-    context_block（三层企业上下文，见 context.py）插在角色描述之后、执行协议
-    之前；不传时输出与旧版逐字节一致（CLI/测试兼容）。
+    定位文本（role/workflow/artifacts）来自模板插槽；不传 template 用默认模板，
+    行为与旧版一致。context_block（三层企业上下文）插在角色之后、执行协议之前。
     """
+    tpl = template or get_template(DEFAULT_TEMPLATE_ID)
     protocol = _PROTOCOL_PLAN if plan_mode else _PROTOCOL_DIRECT
-    prompt = _SYSTEM_PROMPT.replace("{WORKDIR}", working_dir)
+    prompt = _PLATFORM_PROMPT.replace("{ROLE}", tpl.role)
+    prompt = prompt.replace("{WORKFLOW}", tpl.workflow)
+    prompt = prompt.replace("{ARTIFACTS}", tpl.artifacts)
+    prompt = prompt.replace("{WORKDIR}", working_dir)
     if context_block:
         prompt = prompt.replace("{CONTEXT}", context_block)
     else:
@@ -196,8 +175,8 @@ def build_system_prompt(
     return prompt.replace("{METHOD3}", _BROWSER_METHOD if sandbox_mode else "")
 
 
-def default_task(working_dir: str) -> str:
-    return _DEFAULT_TASK.replace("{WORKDIR}", working_dir)
+def default_task(working_dir: str, template_id: str = DEFAULT_TEMPLATE_ID) -> str:
+    return get_template(template_id).default_task.replace("{WORKDIR}", working_dir)
 
 
 def local_workspace() -> Path:
@@ -297,7 +276,7 @@ def session_subdir(base: str, session_id: str | None) -> str:
     """会话产物子目录 `<base>/<session_id>`；id 为空或非法时原样返回 base。
 
     两种模式一致：沙箱为 /home/gem/<sid>，本地为 ./local_workspace/<sid>，
-    避开多会话共用一个目录时 report.md / report.html 互相覆盖。
+    避开多会话共用一个目录时同名产物文件互相覆盖。
     """
     if not valid_session_id(session_id):
         return base
@@ -367,18 +346,19 @@ def messages_from_dicts(dicts: list[dict]) -> list:
     return out
 
 
-def create_agent(backend, *, plan_mode: bool = True, context_block: str = ""):
-    """创建 DeepAgents 深度智能体；系统提示词随后端模式与执行模式自动调整。
+def create_agent(backend, *, plan_mode: bool = True, context_block: str = "",
+                 template_id: str = DEFAULT_TEMPLATE_ID):
+    """创建 DeepAgents 深度智能体；系统提示词随后端模式、执行模式与定位模板调整。
 
     不再传 checkpointer：会话历史由 session_store 落盘，调用方在入参 messages 里
     直接携带重建好的历史消息（见 messages_from_dicts）。
-    context_block 透传给 build_system_prompt（每次 run 由调用方重建）。
+    context_block / template_id 透传给 build_system_prompt。
     """
     sandbox_mode = getattr(backend, "mode", "sandbox") == "sandbox"
     return create_deep_agent(
         system_prompt=build_system_prompt(
             backend.working_dir, sandbox_mode=sandbox_mode, plan_mode=plan_mode,
-            context_block=context_block,
+            context_block=context_block, template=get_template(template_id),
         ),
         model=build_model(),
         backend=backend,
