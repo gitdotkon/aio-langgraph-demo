@@ -379,6 +379,7 @@ def group_runs(records: list[dict]) -> list[dict]:
                 "id": rid,
                 "message": r.get("message") or "",
                 "plan_mode": bool(r.get("plan_mode", True)),
+                "template_id": r.get("template_id"),
                 "mode": r.get("mode"),
                 "working_dir": r.get("working_dir"),
                 "started_at": r.get("ts"),
@@ -391,7 +392,8 @@ def group_runs(records: list[dict]) -> list[dict]:
         elif rid not in by_id:
             # 缺 run_start（老数据或裁剪残留）：补一个壳，事件不丢
             run = {
-                "id": rid, "message": "", "plan_mode": True, "mode": None,
+                "id": rid, "message": "", "plan_mode": True, "template_id": r.get("template_id"),
+                "mode": None,
                 "working_dir": None, "started_at": r.get("ts"), "ended_at": None,
                 "status": "running", "events": [],
             }

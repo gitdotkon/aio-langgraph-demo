@@ -14,25 +14,27 @@ Agent 角色：**市场调研分析师**，在沙箱内调研并产出报告；�
 
 | 文件 | 职责 |
 |------|------|
-| `agent_core.py` | 提示词模板（`build_system_prompt(workdir, plan_mode=True, context_block="")` / `default_task(workdir)`，含**先 Plan 后执行协议**：`{PROTOCOL}` 占位按 `plan_mode` 分叉；`{CONTEXT}` 占位注入三层企业上下文，空则整段移除、输出与旧版逐字节一致）、`sandbox_reachable(force=)` 探测、`startup_check()` 启动检查（CLI/Web 共用）、`open_backend(client=None, session_id=None, *, user=None)` 运行时选择器（沙箱优先，降级 `LocalShellBackend`；带 `session_id` 时产物落到会话子目录；**返回值一律经 policy.wrap_backend 包装**）、`build_model()`、`create_agent(backend, plan_mode=True, context_block="")`、`messages_from_dicts()` —— CLI 与 Web 共用的唯一事实源 |
+| `agent_core.py` | **平台提示词骨架**（定位文本已剥到 agent_templates）：`_PLATFORM_PROMPT` 只留平台机制（执行协议/A2UI/Method 1-3/沙箱能力段），插槽顺序 `{ROLE}→{WORKDIR}→{CONTEXT}→{PROTOCOL}→A2UI→能力段→{WORKFLOW}→{ARTIFACTS}`；`build_system_prompt(workdir, plan_mode=True, context_block="", sandbox_mode=True, template=None→默认模板)`、`default_task(workdir, template_id=DEFAULT)`、`create_agent(backend, plan_mode=True, context_block="", template_id=DEFAULT)`；含**先 Plan 后执行协议**（`{PROTOCOL}` 按 `plan_mode` 分叉）、`{CONTEXT}` 注入三层企业上下文（空则整段移除）；组装结果与改造前逐字一致（快照 fixture 防漂移，仅 A2UI 两处泛化）。另有 `sandbox_reachable(force=)` 探测、`startup_check()`、`open_backend(client=None, session_id=None, *, user=None)` 运行时选择器（沙箱优先降级 `LocalShellBackend`；带 `session_id` 时产物落会话子目录；**返回值一律经 policy.wrap_backend 包装**）、`build_model()`、`messages_from_dicts()` —— CLI 与 Web 共用的唯一事实源。**新增 Agent 不改本文件（反目标）** |
+| `agent_templates.py` | **Agent 定位模板注册表**（平台路线第 1 站）：`AgentTemplate` dataclass（id/name/description/role/workflow/artifacts/default_task，全 str，default_task 含 `{WORKDIR}` 占位）+ 代码级静态 `REGISTRY`（不落盘）；首个实例 `market-research`（市场分析师，定位文本自 core 原样搬入）。`TEMPLATE_ID_RE=^[a-z0-9-]{3,32}$`；`get_template` 非法形状抛 ValueError/未知抛 KeyError（API 层转 400）；`list_templates()` 供 GET /api/templates。新增 Agent 只往 REGISTRY 加一条 |
 | `platform_store.py` | **平台数据的唯一文件 IO 入口**（`data/platform/`，`PLATFORM_DIR` 可覆盖）：`company.json`（公司属性，管理员维护）+ `users.json`（账号+组织身份+个人偏好）+ `secret.key`（Cookie 签名密钥，0600）。scrypt 哈希（n=2^14,r=8,p=1，格式 `scrypt$salt$hash`）；`set_org`（管理员动词）与 `set_personal`（用户本人动词）物理分离；停用 `active=false` 不硬删；首次启动 bootstrap admin（`ADMIN_INITIAL_PASSWORD`，默认 admin123）。⚠️ **users.json 损坏报错保留原文件，绝不静默重建**（重建=默认密码 admin 认证绕过）；company.json 损坏可安全重建为空 |
 | `auth.py` | 无状态 HMAC-SHA256 签名 Cookie（`aio_session`，7 天，HttpOnly+SameSite=Lax）；`current_user`/`require_admin` FastAPI 依赖，每请求查 users 确认 active（停用立即生效）。已知取舍：改密不吊销旧令牌（到期前仍有效） |
 | `context.py` | 纯函数 `build_context_block(user, company)`：三层拼块（企业上下文→当前用户组织身份+权限约束→个人偏好），空层整段省略；任何未来 Agent 复用同一函数 |
 | `policy.py` | 硬拦截钩子（先软后硬）：`check_execute(user, command, mode, *, working_dir)` 沙箱全放行；本地模式小黑名单（rm -rf 越界/mkfs/dd 写 /dev/）。`wrap_backend` 代理只拦直接 execute（继承方法内部自调不过代理，v1 已知边界） |
 | `session_store.py` | **会话数据的唯一真源（文件层）**：每会话一个 `<sid>.jsonl`（append-only：`run_start`/`event`/`run_end` 三类记录）+ `index.json`（原子替换 tmp+os.replace）。`SID_RE=^[a-z0-9]{4,32}$` 防路径穿越；坏行跳过并计数、index 损坏时从 jsonl 重建、按整个 run 裁剪（`MAX_RUNS_PER_SESSION=50`）。**meta 含 owner**：`create_session(owner=)`/`list_sessions(owner=)` 按归属过滤，旧数据无 owner 一律视为 admin（免迁移），`update_session` 改不动 owner（防提权）。对外动词不变，所有磁盘 IO 收在这一层 |
+| `skill_store.py` | **技能库的唯一文件 IO 入口**（`data/skills/`，`SKILLS_DIR` 可覆盖）：每技能一个 `<id>/SKILL.md`（frontmatter name/description + markdown 正文），目录扫描即索引、不做 index.json；原子写（tmp+os.replace）+threading 锁。**宽容 frontmatter**：额外键 tolerated、update 保留未知键（注释不保留）、引号值去引号；updated_at=文件 mtime。损坏（缺 frontmatter/缺必填/空正文/非法目录名）：列表不隐藏返 `{id,corrupted:true}`、get 抛 `SkillCorrupted`（API 409）、PUT 三字段全给可整体覆写修复、DELETE 可删。id 正则 `^[a-z0-9-]{3,32}$`；单文件 ≤64KB；异常 `SkillNotFound`/`ValueError`/`FileExistsError`（重复 id） |
 | `sandbox_backend.py` | `AIOSandboxBackend`：实现 DeepAgents `BaseSandbox` 协议，把 execute/读写文件转发到沙箱；构造时打开持久 shell 会话（阻塞网络调用），用完必须 `close()` |
 | `main.py` | CLI 入口：流式打印 agent 执行过程；`load_cli_user()` 默认以 admin 身份注入 context，`CLI_USER` 可指定其他用户（不存在报错退出） |
 | `web_app.py` | FastAPI 后端（端口 7860）：多会话 SESSIONS + 后台任务 runs + SSE + 会话/沙箱代理接口 + **认证/个人中心/管理后台 API**；除 login/logout/静态页外全部 `/api/*` 挂 `current_user`；会话/run 按归属校验（admin 对他人会话**只读豁免**：可看不可 run/stop/stream/改/删）；每次 run 从 jsonl 重建历史显式传给 agent；默认只监听 127.0.0.1，局域网访问需 `--host 0.0.0.0` |
-| `static/index.html` | 单文件自包含前端：登录层 + 顶栏用户区（个人中心/管理后台/登出）+ 会话标签栏 + 聊天 + 三标签面板（浏览器/文件系统/日志追踪），无外部依赖 |
-| `tests/` | 零依赖自测（`python tests/xxx.py`，无 pytest）：`test_session_store.py`（文件层+owner）、`test_web_sessions.py`（假 agent 跑真 web_app 路径+认证/管理 API）、`test_platform_store.py`（存储/哈希/损坏兜底）、`test_auth.py`（令牌攻击面/依赖 401）、`test_context_injection.py`（三层拼块/run 注入不落 JSONL/CLI 身份）、`test_ownership.py`（归属/admin 只读豁免/文件三层兜底/路径穿越）、`test_policy.py`（黑名单/代理包装）、`test_plan_steps.js`（前端计划推导）、`stub_server.py`（假 agent HTTP 服务，7861 端口，0 额度验证 UI 运行态） |
+| `static/index.html` | 单文件自包含前端：登录层 + 顶栏用户区（个人中心/技能中心/管理后台/登出）+ 会话标签栏 + 聊天 + 三标签面板（浏览器/文件系统/日志追踪），无外部依赖 |
+| `tests/` | 零依赖自测（`python tests/xxx.py`，无 pytest）：`test_session_store.py`（文件层+owner）、`test_web_sessions.py`（假 agent 跑真 web_app 路径+认证/管理 API）、`test_platform_store.py`（存储/哈希/损坏兜底）、`test_auth.py`（令牌攻击面/依赖 401）、`test_context_injection.py`（三层拼块/run 注入不落 JSONL/CLI 身份）、`test_ownership.py`（归属/admin 只读豁免/文件三层兜底/路径穿越）、`test_policy.py`（黑名单/代理包装）、`test_agent_templates.py`（注册表/插槽组装/逐字快照防搬运漂移）、`test_templates_api.py`（templates API 认证/runs 透传/未知 400/group_runs 两分支）、`test_skill_store.py`（技能 CRUD/原子写/损坏兜底/未知键 round-trip）、`test_skills_api.py`（skills API 401/403/409/损坏生命周期）、`test_plan_steps.js`（前端计划推导）、`stub_server.py`（假 agent HTTP 服务，7861 端口，0 额度验证 UI 运行态） |
 
 ## Agent 执行链路
 
 ```
-POST /api/runs {message, session_id(必填), plan_mode} → 认证+归属校验(write) → 同会话已在跑则 409 → asyncio.create_task(_execute_run)
-  落 run_start → 按 run.owner 取 user+company → build_context_block（每次 run 重建，无缓存）
+POST /api/runs {message, session_id(必填), plan_mode, template_id(默认 market-research)} → 认证+归属校验(write)+注册表校验(未知/非法 400) → 同会话已在跑则 409 → asyncio.create_task(_execute_run)
+  落 run_start(含 template_id) → 按 run.owner 取 user+company → build_context_block（每次 run 重建，无缓存）
   → to_thread(open_backend, session_id, user=user)（返回值过 policy 硬拦截钩子）
-  → 读 jsonl 重建历史 messages_from_dicts → create_agent(plan_mode, context_block)
+  → 读 jsonl 重建历史 messages_from_dicts → create_agent(plan_mode, context_block, template_id)
   → agent.astream(stream_mode="values") → 每条新事件 _emit（进内存缓冲 + append 进 <sid>.jsonl）
   → SSE 回放给任意连接者 → finally 落 run_end
 ```
@@ -60,7 +62,10 @@ POST /api/runs {message, session_id(必填), plan_mode} → 认证+归属校验(
 | `GET/POST /api/admin/users`、`PATCH /api/admin/users/{u}` | 用户管理（仅 admin）：列表（剥 password_hash）/新建/PATCH org/role/active/重置密码；**模型不含 personal——admin 禁改个人偏好** | 同左 |
 | `GET/PUT /api/admin/company` | 公司属性读写（仅 admin；全员共享注入） | 同左 |
 | `GET/POST /api/sessions`、`GET/PATCH/DELETE /api/sessions/{sid}` | 会话 CRUD（方案 C：文件层 session_store）。`GET /api/sessions` 列表（默认不含 closed）；`POST {title?,plan_mode?}` 建会话；`GET /{sid}` 返回 meta + runs（按 run 分组）+ running_run + corrupted_lines，并做 **interrupted 调和**（磁盘 status=running 但进程内存无此 run → 报 interrupted，不阻塞新任务）；`PATCH` 改名/切 plan_mode/开关（closed）；`DELETE` 删会话（磁盘文件也删） | 同左 |
-| `POST /api/runs {message,session_id,plan_mode}` / `GET /api/runs/{id}/stream?skip=` / `POST /api/runs/{id}/stop` / `GET /api/runs?session_id=` | 后台任务生命周期（两种模式相同）。**`session_id` 必填**（不属于任何会话的任务无处落盘）；同一会话已在跑时再发 → **409**（别的会话不受影响）；plan_mode 控制提示词分叉 | 同左，事件流开头多一条 system 降级提示 |
+| `POST /api/runs {message,session_id,plan_mode,template_id?}` / `GET /api/runs/{id}/stream?skip=` / `POST /api/runs/{id}/stop` / `GET /api/runs?session_id=` | 后台任务生命周期（两种模式相同）。**`session_id` 必填**（不属于任何会话的任务无处落盘）；同一会话已在跑时再发 → **409**（别的会话不受影响）；plan_mode 控制提示词分叉；`template_id` 可选默认 market-research，未知/非法形状 → **400**，记入 run_start 并经 sessions 详情可见（group_runs 显式透传，含缺 run_start 兜底分支） | 同左，事件流开头多一条 system 降级提示 |
+| `GET /api/templates` | Agent 定位模板注册表 `{templates:[{id,name,description}]}`（代码级静态不落盘；需登录；前端暂不消费零改动） | 同左 |
+| `GET /api/skills`、`GET /api/skills/{id}` | 技能库全员浏览：列表 `{skills:[{id,name,description,updated_at} 或 {id,corrupted:true}]}`（损坏项不隐藏）；详情全文（不存在 404、损坏 **409+原因**、非法 id 400） | 同左 |
+| `POST /api/skills`、`PUT/DELETE /api/skills/{id}` | **仅 admin**（非 admin 403）：新建 `{id,name,description,body}`（重复 id 409、校验 400）；PUT 部分更新保留未知 frontmatter 键，三字段全给可整体覆写修复损坏项（损坏项部分 PUT → 409）；DELETE 真删目录（含损坏项） | 同左 |
 | `GET /api/screenshot` | 沙箱桌面 PNG（`client.browser.screenshot()` 是 `Iterator[bytes]`，需聚合；`to_thread` 包装） | 直接 503（无沙箱画面） |
 | `GET /api/files?path=&session_id=` | 列目录（`list_path`），**过滤隐藏项**，目录在前按名排序；默认根为会话子目录；目录不存在（新会话）时返回空列表而非 503 | `os.scandir(会话子目录)`，同构 JSON，path 限制在工作区内 |
 | `GET /api/file?path=` | 读文件（`read_file`，0–6000 行） | `Path.read_text`（限工作区内） |
@@ -94,11 +99,13 @@ POST /api/runs {message, session_id(必填), plan_mode} → 认证+归属校验(
 - 左右栏宽度可拖拽：右栏宽度 = `--panel-w` CSS 变量（`#splitter` 指针拖拽，localStorage 记忆，≤900px 退化为上下堆叠）。
 - JS 全部在一个 IIFE 内，无全局污染；markdown 渲染、代码高亮、目录树均为手写零依赖实现。
 - **会话前端状态模型**（改多会话前先理解）：`SESSIONS`/`CURRENT`/`PLAN_MODE{sid:bool}` 为客户端真相，**登录确认后 `boot()` 才启动**（`CONFIG_READY → loadSessions → switchSession`，booted 守卫只跑一次）；`setInputState(idle|running|background)` 统一控三态锁（readonly/placeholder/按钮可用性/statebar）；`attach(runId,{skip})` 接 SSE，历史重建走 `renderRun`（逐 run 回放）；`pollRuns`（按会话过滤，2.5s）+ `loadSessions`（8s）保持后台态刷新。计划卡靠 `derivePlanSteps`/`extractPlan` 纯函数推导，与 `tests/test_plan_steps.js` 共用同一抠出的代码（防测试与页面漂移）。
-- **认证前端**：启动先探测 `GET /api/auth/me`，401 弹登录层（`#loginOverlay`）；所有业务 fetch 走 `apiFetch`（401 → showLogin 兜底）；`ME` 存当前用户，顶栏 `#userBtn`/`#userMenu`（个人中心/管理后台仅 admin 可见/登出=清 Cookie 后 reload）。弹窗复用 `.c-modal` 基类：`#personalModal`（组织身份只读+偏好 textarea+改密）、`#adminModal`（公司表单+用户表格+新建/编辑身份/重置密码/停用启用，**无编辑 personal 入口**）。Esc/点遮罩关闭。
+- **认证前端**：启动先探测 `GET /api/auth/me`，401 弹登录层（`#loginOverlay`）；所有业务 fetch 走 `apiFetch`（401 → showLogin 兜底）；`ME` 存当前用户，顶栏 `#userBtn`/`#userMenu`（个人中心/管理后台仅 admin 可见/登出=清 Cookie 后 reload）。弹窗复用 `.c-modal` 基类：`#personalModal`（组织身份只读+偏好 textarea+改密）、`#adminModal`（公司表单+用户表格+新建/编辑身份/重置密码/停用启用，**无编辑 personal 入口**）、`#skillsModal`（技能中心）。Esc/点遮罩关闭。
+- **技能中心前端**（`#skillsModal`，用户菜单「📚 技能中心」全员可见）：列表卡片（`.c-skillcard`，损坏项 `--corrupt` 虚线红边）+ 详情（复用 `mdToHtml` 渲染正文）+ 编辑器（id/名称/描述/正文 textarea；编辑/修复时 id 禁用）；新建/编辑/删除按钮仅 `ME.role==="admin"` 可见（后端 require_admin 双保险）；损坏项详情展示 409 原因，admin 可一键进修复编辑器。v1 只做库，不做会话挂载。
+- ⚠️ **[hidden] 全局兜底**：作者样式（如 `.c-btn{display:inline-flex}`）会覆盖 UA 的 `[hidden]{display:none}`，导致 hidden 属性失效（曾致 admin 按钮对普通用户泄露）。`:root` 后已加全局 `[hidden]{display:none!important}`，新增组件勿再单独补 `[hidden]` 规则。
 
 ## 产物契约
 
-Agent 每次调研任务须产出两个文件：`report.md`（结构化报告）和 `report.html`（单文件精排报告，规范写在系统提示词里）。目录随模式变：沙箱为 `/home/gem/`，本地降级为 `./local_workspace/`。Web UI 的文件树可直接预览二者，双击则用沙箱 Chrome（或本地模式下宿主机浏览器）打开。
+产物契约是**模板级**的：`market-research` 模板的 `artifacts` 字段要求每次调研任务产出 `report.md`（结构化报告）和 `report.html`（单文件精排报告），经 `{ARTIFACTS}` 插槽注入系统提示词；新增 Agent 自带自己的产物契约，平台不预设。目录随模式变：沙箱为 `/home/gem/`，本地降级为 `./local_workspace/`（带会话 id 时落子目录）。Web UI 的文件树可直接预览二者，双击则用沙箱 Chrome（或本地模式下宿主机浏览器）打开。
 
 ## 本地运行速查
 
@@ -119,4 +126,4 @@ uv run main.py "你的问题"
 
 **首次启动自动创建管理员 `admin`**（初始密码取 `ADMIN_INITIAL_PASSWORD`，默认 `admin123`，启动日志有醒目警告）——登录后请立即在「个人中心」改密；用户/公司属性在「管理后台」维护。
 
-密钥在 `.env`（勿提交）：`OPENAI_BASEURL` / `OPENAI_API_KEY` / `OPENAI_MODEL_ID`；沙箱地址与降级配置：`SANDBOX_URL` / `SANDBOX_PROBE_TIMEOUT` / `LOCAL_WORKSPACE_DIR`（`local_workspace/` 已加入 .gitignore）。会话数据默认写 `./data/sessions/`（`<sid>.jsonl` + `index.json`，可用 `SESSIONS_DIR` 覆盖）；平台数据写 `./data/platform/`（company.json/users.json/secret.key，可用 `PLATFORM_DIR` 覆盖）；`data/` 已整目录加入 .gitignore，属运行期产物不入库。
+密钥在 `.env`（勿提交）：`OPENAI_BASEURL` / `OPENAI_API_KEY` / `OPENAI_MODEL_ID`；沙箱地址与降级配置：`SANDBOX_URL` / `SANDBOX_PROBE_TIMEOUT` / `LOCAL_WORKSPACE_DIR`（`local_workspace/` 已加入 .gitignore）。会话数据默认写 `./data/sessions/`（`<sid>.jsonl` + `index.json`，可用 `SESSIONS_DIR` 覆盖）；平台数据写 `./data/platform/`（company.json/users.json/secret.key，可用 `PLATFORM_DIR` 覆盖）；技能库写 `./data/skills/`（每技能 `<id>/SKILL.md`，可用 `SKILLS_DIR` 覆盖）；`data/` 已整目录加入 .gitignore，属运行期产物不入库。

@@ -31,8 +31,10 @@ load_dotenv()
 
 import auth  # noqa: E402
 import platform_store  # noqa: E402
+import skill_store  # noqa: E402
 from auth import current_user, require_admin  # noqa: E402
 from context import build_context_block  # noqa: E402
+from agent_templates import DEFAULT_TEMPLATE_ID, get_template, list_templates  # noqa: E402
 
 from agent_core import (  # noqa: E402
     SANDBOX_WORKING_DIR,
@@ -109,6 +111,7 @@ class ChatRequest(BaseModel):
     message: str
     session_id: str  # 必填：会话是真源，不属于任何会话的任务无处落盘
     plan_mode: bool = True
+    template_id: str = DEFAULT_TEMPLATE_ID  # 可选 Agent 定位模板，未知/非法在 start_run 转 400
 
 
 class SessionCreate(BaseModel):
@@ -164,6 +167,20 @@ class CompanyUpdate(BaseModel):
     extra: str | None = None
 
 
+class SkillCreate(BaseModel):
+    id: str
+    name: str
+    description: str
+    body: str
+
+
+class SkillUpdate(BaseModel):
+    # 部分更新；损坏项仅三字段全给时整体覆写修复（skill_store 层把关）
+    name: str | None = None
+    description: str | None = None
+    body: str | None = None
+
+
 def _public_user(u: dict) -> dict:
     """返回给前端的用户信息一律剥 password_hash。"""
     return {k: v for k, v in u.items() if k != "password_hash"}
@@ -179,15 +196,17 @@ class _Run:
     """
 
     __slots__ = (
-        "id", "message", "session_id", "plan_mode", "working_dir",
+        "id", "message", "session_id", "plan_mode", "template_id", "working_dir",
         "events", "seq", "ended", "status", "task", "owner",
     )
 
-    def __init__(self, run_id: str, message: str, session_id: str, *, plan_mode: bool, owner: str):
+    def __init__(self, run_id: str, message: str, session_id: str, *, plan_mode: bool, owner: str,
+                 template_id: str = DEFAULT_TEMPLATE_ID):
         self.id = run_id
         self.message = message
         self.session_id = session_id
         self.plan_mode = plan_mode
+        self.template_id = template_id
         # 不变式：run.owner == session.owner（注入身份永远是会话主人）
         self.owner = owner
         self.working_dir = ""  # _execute_run 拿到 backend 后回填
@@ -379,7 +398,8 @@ async def _execute_run(run: _Run):
     try:
         await _persist(run.session_id, {
             "t": "run_start", "run_id": run.id, "message": run.message,
-            "plan_mode": run.plan_mode, "mode": "sandbox" if sandbox_reachable() else "local",
+            "plan_mode": run.plan_mode, "template_id": run.template_id,
+            "mode": "sandbox" if sandbox_reachable() else "local",
             "working_dir": _working_dir(run.session_id),
         })
         await _emit(run, {"role": "user", "content": run.message})
@@ -407,7 +427,8 @@ async def _execute_run(run: _Run):
             history.append({"role": "user", "content": run.message})
         messages = messages_from_dicts(history)
 
-        agent = create_agent(backend, plan_mode=run.plan_mode, context_block=context_block)
+        agent = create_agent(backend, plan_mode=run.plan_mode, context_block=context_block,
+                             template_id=run.template_id)
         # stream_mode="values" 连初始状态一起往外发，第一个 chunk 里就是我们传进去的
         # 整段历史；seen 从输入长度起算，否则上一轮的 AI/工具消息会被当新事件重复落盘。
         seen = len(messages)
@@ -552,7 +573,73 @@ async def admin_put_company(req: CompanyUpdate, user: dict = Depends(require_adm
     return {"company": company}
 
 
+# ------------------------------------------------------------------ 技能中心
+
+@app.get("/api/skills")
+async def list_skills_api(user: dict = Depends(current_user)):
+    """全员浏览；损坏项不隐藏（{id,corrupted:true} 供 UI 链接修复）。"""
+    return {"skills": await asyncio.to_thread(skill_store.list_skills)}
+
+
+@app.get("/api/skills/{skill_id}")
+async def get_skill_api(skill_id: str, user: dict = Depends(current_user)):
+    try:
+        return await asyncio.to_thread(skill_store.get_skill, skill_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except skill_store.SkillNotFound as exc:
+        raise HTTPException(status_code=404, detail="技能不存在") from exc
+    except skill_store.SkillCorrupted as exc:
+        raise HTTPException(status_code=409, detail=f"技能已损坏: {exc}") from exc
+
+
+@app.post("/api/skills")
+async def create_skill_api(req: SkillCreate, user: dict = Depends(require_admin)):
+    """仅 admin；重复 id 409，校验失败 400。"""
+    try:
+        skill = await asyncio.to_thread(
+            skill_store.create_skill, req.id, req.name, req.description, req.body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=f"技能 id 已存在: {req.id}") from exc
+    return {"skill": skill}
+
+
+@app.put("/api/skills/{skill_id}")
+async def update_skill_api(skill_id: str, req: SkillUpdate, user: dict = Depends(require_admin)):
+    """仅 admin；可整体覆写修复损坏项；保留未知 frontmatter 键。"""
+    try:
+        skill = await asyncio.to_thread(
+            skill_store.update_skill, skill_id, req.name, req.description, req.body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except skill_store.SkillNotFound as exc:
+        raise HTTPException(status_code=404, detail="技能不存在") from exc
+    except skill_store.SkillCorrupted as exc:
+        raise HTTPException(status_code=409, detail=f"技能已损坏: {exc}") from exc
+    return {"skill": skill}
+
+
+@app.delete("/api/skills/{skill_id}")
+async def delete_skill_api(skill_id: str, user: dict = Depends(require_admin)):
+    """仅 admin；真删目录（含损坏项）。"""
+    try:
+        await asyncio.to_thread(skill_store.delete_skill, skill_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except skill_store.SkillNotFound as exc:
+        raise HTTPException(status_code=404, detail="技能不存在") from exc
+    return {"ok": True}
+
+
 # ------------------------------------------------------------------ 运行配置
+
+@app.get("/api/templates")
+async def get_templates(user: dict = Depends(current_user)):
+    """Agent 定位模板注册表（代码级静态，不落盘）；前端暂不消费，零改动。"""
+    return {"templates": list_templates()}
+
 
 @app.get("/api/config")
 async def get_config(user: dict = Depends(current_user)):
@@ -663,12 +750,17 @@ async def start_run(req: ChatRequest, user: dict = Depends(current_user)):
     """Start an agent run in the background and return its id immediately."""
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="Empty message")
+    try:
+        get_template(req.template_id)  # 注册表校验：非法形状 ValueError / 未知 KeyError 都转干净 400
+    except (ValueError, KeyError):
+        raise HTTPException(status_code=400, detail=f"未知 template_id: {req.template_id}")
     meta = await _require_session(req.session_id, user, write=True)
     sess = _activate(req.session_id, req.plan_mode)
     if _running_run(sess) is not None:
         raise HTTPException(status_code=409, detail="该会话已有任务在运行，请先打断或转后台")
     run_id = uuid.uuid4().hex[:8]
-    run = _Run(run_id, req.message.strip(), req.session_id, plan_mode=sess.plan_mode, owner=meta["owner"])
+    run = _Run(run_id, req.message.strip(), req.session_id, plan_mode=sess.plan_mode, owner=meta["owner"],
+               template_id=req.template_id)
     RUNS[run_id] = run
     sess.run_ids.append(run_id)
     await asyncio.to_thread(store_update, req.session_id, last_plan_mode=run.plan_mode)
@@ -677,6 +769,7 @@ async def start_run(req: ChatRequest, user: dict = Depends(current_user)):
         "run_id": run_id,
         "session_id": req.session_id,
         "plan_mode": run.plan_mode,
+        "template_id": run.template_id,
         "working_dir": _working_dir(req.session_id),
     }
 
