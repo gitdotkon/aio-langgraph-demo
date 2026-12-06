@@ -31,6 +31,7 @@ load_dotenv()
 
 import auth  # noqa: E402
 import platform_store  # noqa: E402
+import skill_store  # noqa: E402
 from auth import current_user, require_admin  # noqa: E402
 from context import build_context_block  # noqa: E402
 from agent_templates import DEFAULT_TEMPLATE_ID, get_template, list_templates  # noqa: E402
@@ -164,6 +165,20 @@ class CompanyUpdate(BaseModel):
     glossary: str | None = None
     policies: str | None = None
     extra: str | None = None
+
+
+class SkillCreate(BaseModel):
+    id: str
+    name: str
+    description: str
+    body: str
+
+
+class SkillUpdate(BaseModel):
+    # 部分更新；损坏项仅三字段全给时整体覆写修复（skill_store 层把关）
+    name: str | None = None
+    description: str | None = None
+    body: str | None = None
 
 
 def _public_user(u: dict) -> dict:
@@ -556,6 +571,66 @@ async def admin_put_company(req: CompanyUpdate, user: dict = Depends(require_adm
     fields = {k: v for k, v in req.model_dump().items() if v is not None}
     company = await asyncio.to_thread(platform_store.set_company, **fields)
     return {"company": company}
+
+
+# ------------------------------------------------------------------ 技能中心
+
+@app.get("/api/skills")
+async def list_skills_api(user: dict = Depends(current_user)):
+    """全员浏览；损坏项不隐藏（{id,corrupted:true} 供 UI 链接修复）。"""
+    return {"skills": await asyncio.to_thread(skill_store.list_skills)}
+
+
+@app.get("/api/skills/{skill_id}")
+async def get_skill_api(skill_id: str, user: dict = Depends(current_user)):
+    try:
+        return await asyncio.to_thread(skill_store.get_skill, skill_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except skill_store.SkillNotFound as exc:
+        raise HTTPException(status_code=404, detail="技能不存在") from exc
+    except skill_store.SkillCorrupted as exc:
+        raise HTTPException(status_code=409, detail=f"技能已损坏: {exc}") from exc
+
+
+@app.post("/api/skills")
+async def create_skill_api(req: SkillCreate, user: dict = Depends(require_admin)):
+    """仅 admin；重复 id 409，校验失败 400。"""
+    try:
+        skill = await asyncio.to_thread(
+            skill_store.create_skill, req.id, req.name, req.description, req.body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=f"技能 id 已存在: {req.id}") from exc
+    return {"skill": skill}
+
+
+@app.put("/api/skills/{skill_id}")
+async def update_skill_api(skill_id: str, req: SkillUpdate, user: dict = Depends(require_admin)):
+    """仅 admin；可整体覆写修复损坏项；保留未知 frontmatter 键。"""
+    try:
+        skill = await asyncio.to_thread(
+            skill_store.update_skill, skill_id, req.name, req.description, req.body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except skill_store.SkillNotFound as exc:
+        raise HTTPException(status_code=404, detail="技能不存在") from exc
+    except skill_store.SkillCorrupted as exc:
+        raise HTTPException(status_code=409, detail=f"技能已损坏: {exc}") from exc
+    return {"skill": skill}
+
+
+@app.delete("/api/skills/{skill_id}")
+async def delete_skill_api(skill_id: str, user: dict = Depends(require_admin)):
+    """仅 admin；真删目录（含损坏项）。"""
+    try:
+        await asyncio.to_thread(skill_store.delete_skill, skill_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except skill_store.SkillNotFound as exc:
+        raise HTTPException(status_code=404, detail="技能不存在") from exc
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ 运行配置
