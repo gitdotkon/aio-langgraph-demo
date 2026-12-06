@@ -178,14 +178,16 @@ class _Run:
 
     __slots__ = (
         "id", "message", "session_id", "plan_mode", "working_dir",
-        "events", "seq", "ended", "status", "task",
+        "events", "seq", "ended", "status", "task", "owner",
     )
 
-    def __init__(self, run_id: str, message: str, session_id: str, *, plan_mode: bool):
+    def __init__(self, run_id: str, message: str, session_id: str, *, plan_mode: bool, owner: str):
         self.id = run_id
         self.message = message
         self.session_id = session_id
         self.plan_mode = plan_mode
+        # 不变式：run.owner == session.owner（注入身份永远是会话主人）
+        self.owner = owner
         self.working_dir = ""  # _execute_run 拿到 backend 后回填
         # The user's own message is the first event, so a reconnecting client
         # re-renders the full transcript (including it) from scratch.
@@ -245,12 +247,22 @@ def _running_run(sess: _Session) -> _Run | None:
     return None
 
 
-async def _require_session(sid: str) -> dict:
-    """校验 id 格式并确认会话存在；否则 400 / 404。"""
+async def _require_session(sid: str, user: dict, *, write: bool = False) -> dict:
+    """校验 id 格式、会话存在与归属。
+
+    归属规则（spec §9）：本人全权；admin 对他人会话**只读**豁免（write=False
+    放行，write=True 403）；其他用户一律 404（不泄露存在性）。
+    """
     if not valid_session_id(sid):
         raise HTTPException(status_code=400, detail="session_id 需为 4~32 位小写字母或数字")
     meta = await asyncio.to_thread(store_get, sid)
     if meta is None:
+        raise HTTPException(status_code=404, detail="会话不存在，请先创建")
+    if meta.get("owner", "admin") != user["username"]:
+        if user.get("role") == "admin" and not write:
+            return meta  # 只读豁免：运维/审计可看，不可动
+        if user.get("role") == "admin":
+            raise HTTPException(status_code=403, detail="admin 对他人会话只读")
         raise HTTPException(status_code=404, detail="会话不存在，请先创建")
     return meta
 
@@ -521,9 +533,13 @@ async def get_config(user: dict = Depends(current_user)):
 
 
 @app.get("/api/sessions")
-async def list_sessions_api(include_closed: bool = False, user: dict = Depends(current_user)):
-    """会话列表（按 order）；附 running_run，供标签栏画运行中小圆点。"""
-    sessions = await asyncio.to_thread(store_list, include_closed)
+async def list_sessions_api(include_closed: bool = False, all: bool = False, user: dict = Depends(current_user)):
+    """会话列表（按 order）；附 running_run，供标签栏画运行中小圆点。
+
+    默认只返回本人会话；admin 可 all=true 看全部（非 admin 静默忽略）。
+    """
+    owner = None if (all and user.get("role") == "admin") else user["username"]
+    sessions = await asyncio.to_thread(store_list, include_closed, owner=owner)
     for s in sessions:
         sess = SESSIONS.get(s["id"])
         running = _running_run(sess) if sess else None
@@ -534,7 +550,7 @@ async def list_sessions_api(include_closed: bool = False, user: dict = Depends(c
 @app.post("/api/sessions")
 async def create_session_api(req: SessionCreate, user: dict = Depends(current_user)):
     """开新会话（取代旧的 /api/session/new）：只写元数据，不落任务。"""
-    meta = await asyncio.to_thread(store_create, req.title, plan_mode=req.plan_mode)
+    meta = await asyncio.to_thread(store_create, req.title, plan_mode=req.plan_mode, owner=user["username"])
     _activate(meta["id"], meta["last_plan_mode"])
     return {"session": meta}
 
@@ -542,7 +558,7 @@ async def create_session_api(req: SessionCreate, user: dict = Depends(current_us
 @app.get("/api/sessions/{sid}")
 async def get_session_api(sid: str, user: dict = Depends(current_user)):
     """一个会话的全部历史：元数据 + 按 run 分组的事件，供前端重建聊天区。"""
-    meta = await _require_session(sid)
+    meta = await _require_session(sid, user)
     data = await asyncio.to_thread(store_read, sid)
     runs = store_group(data["records"])
     for r in runs:
@@ -566,7 +582,7 @@ async def get_session_api(sid: str, user: dict = Depends(current_user)):
 
 @app.patch("/api/sessions/{sid}")
 async def patch_session_api(sid: str, req: SessionPatch, user: dict = Depends(current_user)):
-    await _require_session(sid)
+    await _require_session(sid, user, write=True)
     fields: dict = {}
     if req.title is not None:
         fields["title"] = req.title
@@ -590,7 +606,7 @@ async def patch_session_api(sid: str, req: SessionPatch, user: dict = Depends(cu
 @app.delete("/api/sessions/{sid}")
 async def delete_session_api(sid: str, user: dict = Depends(current_user)):
     """真删：抹掉会话文件与 index 项。产物目录不动（容器 --rm 会自己消失）。"""
-    await _require_session(sid)
+    await _require_session(sid, user, write=True)
     sess = SESSIONS.get(sid)
     if sess is not None and _running_run(sess) is not None:
         raise HTTPException(status_code=409, detail="该会话有任务在运行，请先打断")
@@ -606,12 +622,12 @@ async def start_run(req: ChatRequest, user: dict = Depends(current_user)):
     """Start an agent run in the background and return its id immediately."""
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="Empty message")
-    await _require_session(req.session_id)
+    meta = await _require_session(req.session_id, user, write=True)
     sess = _activate(req.session_id, req.plan_mode)
     if _running_run(sess) is not None:
         raise HTTPException(status_code=409, detail="该会话已有任务在运行，请先打断或转后台")
     run_id = uuid.uuid4().hex[:8]
-    run = _Run(run_id, req.message.strip(), req.session_id, plan_mode=sess.plan_mode)
+    run = _Run(run_id, req.message.strip(), req.session_id, plan_mode=sess.plan_mode, owner=meta["owner"])
     RUNS[run_id] = run
     sess.run_ids.append(run_id)
     await asyncio.to_thread(store_update, req.session_id, last_plan_mode=run.plan_mode)
@@ -645,7 +661,9 @@ async def _stream_run(run_id: str, skip: int = 0):
 async def stream_run(run_id: str, skip: int = 0, user: dict = Depends(current_user)):
     """Attach to a run: replay buffered events, then follow live. GET so the
     browser can use EventSource; disconnecting here does NOT stop the run."""
-    if run_id not in RUNS:
+    run = RUNS.get(run_id)
+    if run is None or run.owner != user["username"]:
+        # admin 无豁免：不能续流他人的 run（spec §9）
         raise HTTPException(status_code=404, detail="no such run")
     return StreamingResponse(
         _stream_run(run_id, skip),
@@ -658,7 +676,8 @@ async def stream_run(run_id: str, skip: int = 0, user: dict = Depends(current_us
 async def stop_run(run_id: str, user: dict = Depends(current_user)):
     """Interrupt (cancel) a running agent task."""
     run = RUNS.get(run_id)
-    if run is None:
+    if run is None or run.owner != user["username"]:
+        # admin 无豁免：不能打断他人的 run（spec §9）
         raise HTTPException(status_code=404, detail="no such run")
     if run.task and not run.task.done():
         run.status = "cancelling"
@@ -679,7 +698,7 @@ async def list_runs(session_id: str | None = None, user: dict = Depends(current_
             "events": len(r.events),
         }
         for r in RUNS.values()
-        if session_id is None or r.session_id == session_id
+        if r.owner == user["username"] and (session_id is None or r.session_id == session_id)
     ]
     return {"runs": runs}
 
