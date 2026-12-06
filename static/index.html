@@ -27,6 +27,10 @@
     --c-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
   }
 
+  /* 全局兜底：作者样式（如 .c-btn 的 display:inline-flex）会覆盖 UA 的 [hidden] 规则，
+     导致 hidden 属性失效（技能中心 admin 按钮对普通用户泄露的根因） */
+  [hidden] { display: none !important; }
+
   * { box-sizing: border-box; }
 
   html, body {
@@ -714,6 +718,19 @@
   .c-modal__ok { font-size: 12px; color: var(--c-ok); }
   .c-modal__err { font-size: 12px; color: var(--c-error); }
 
+  /* 技能中心：列表卡片 + 详情 + 编辑器（复用 modal/field/btn 令牌） */
+  .c-skills__list { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+  @media (max-width: 640px) { .c-skills__list { grid-template-columns: 1fr; } }
+  .c-skillcard { text-align: left; border: 1px solid var(--c-border); border-radius: var(--c-radius-sm);
+    background: var(--c-surface); padding: 12px; cursor: pointer; font: inherit; color: var(--c-fg); }
+  .c-skillcard:hover { border-color: var(--c-primary); }
+  .c-skillcard__name { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
+  .c-skillcard__desc { font-size: 12px; color: var(--c-fg-muted); }
+  .c-skillcard__meta { font-size: 11px; color: var(--c-fg-muted); margin-top: 6px; }
+  .c-skillcard--corrupt { border-style: dashed; border-color: var(--c-error); }
+  .c-skills__detailhead { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+  .c-skills__detailtitle { font-size: 15px; font-weight: 600; flex: 1; margin: 0; }
+
   /* 触控设备：扩大点击热区，不依赖 hover 反馈 */
   @media (hover: none) and (pointer: coarse) {
     .c-btn { min-height: 40px; }
@@ -740,6 +757,7 @@
       <button class="c-usermenu__btn" id="userBtn" type="button" aria-haspopup="true" title="用户菜单">👤 -</button>
       <div class="c-usermenu__drop" id="userMenu" hidden>
         <button class="c-usermenu__item" id="menuPersonal" type="button">👤 个人中心</button>
+        <button class="c-usermenu__item" id="menuSkills" type="button">📚 技能中心</button>
         <button class="c-usermenu__item" id="menuAdmin" type="button" hidden>🛠 管理后台</button>
         <button class="c-usermenu__item" id="menuLogout" type="button">⎋ 退出登录</button>
       </div>
@@ -931,6 +949,48 @@
       <div class="c-modal__row">
         <button class="c-btn" id="nuCreate" type="button">创建用户</button>
         <span id="nuMsg" hidden></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 技能中心：全员浏览列表/全文；新建/编辑/删除仅 admin。v1 只做库，挂载注入留给 Agent 生成 -->
+<div class="c-modal" id="skillsModal" hidden>
+  <div class="c-modal__card">
+    <div class="c-modal__head">
+      <h2 class="c-modal__title">📚 技能中心</h2>
+      <span class="c-modal__note">指令包库 · admin 管库、全员浏览</span>
+      <button class="c-btn c-btn--ghost" id="skillsClose" type="button">✕ 关闭</button>
+    </div>
+    <div class="c-modal__section">
+      <div class="c-modal__row" style="margin-top:0">
+        <button class="c-btn" id="skillNew" type="button" hidden>＋ 新建技能</button>
+        <span id="skillMsg" hidden></span>
+      </div>
+      <div class="c-modal__note" id="skillsEmpty" hidden>技能库为空</div>
+      <div class="c-skills__list" id="skillsList"></div>
+    </div>
+    <div class="c-modal__section" id="skillsDetail" hidden>
+      <div class="c-skills__detailhead">
+        <h3 class="c-skills__detailtitle" id="skillDetailTitle"></h3>
+        <button class="c-btn c-btn--ghost" id="skillBack" type="button">← 收起</button>
+        <button class="c-btn c-btn--ghost" id="skillEdit" type="button" hidden>编辑</button>
+        <button class="c-btn c-btn--danger" id="skillDelete" type="button" hidden>删除</button>
+      </div>
+      <div class="c-modal__note" id="skillDetailMeta"></div>
+      <div id="skillDetailBody"></div>
+    </div>
+    <div class="c-modal__section" id="skillEditor" hidden>
+      <h3 id="skillEditorTitle">新建技能</h3>
+      <label class="c-field"><span>id（小写字母/数字/-，3~32 位；创建后不可改）</span><input id="skId" autocapitalize="off" spellcheck="false"></label>
+      <label class="c-field"><span>名称（必填）</span><input id="skName"></label>
+      <label class="c-field"><span>描述（必填，一句话）</span><input id="skDesc"></label>
+      <label class="c-field"><span>正文（markdown 指令/流程知识，必填，≤64KB）</span><textarea id="skBody" rows="12"></textarea></label>
+      <div class="c-modal__note">编辑时保留未知 frontmatter 键（allowed-tools/license 等）；注释不保留。</div>
+      <div class="c-modal__row">
+        <button class="c-btn" id="skSave" type="button">保存</button>
+        <button class="c-btn c-btn--ghost" id="skCancel" type="button">取消</button>
+        <span id="skEditMsg" hidden></span>
       </div>
     </div>
   </div>
@@ -2433,6 +2493,123 @@
       adminMsg("nuMsg", d.detail || "创建失败：HTTP " + r.status, false);
     }
   });
+
+  // ---- 技能中心（全员浏览；新建/编辑/删除仅 admin；v1 只做库不做挂载） ----
+  const skillsModal = document.getElementById("skillsModal");
+  const skillsList = document.getElementById("skillsList");
+  const skillsDetail = document.getElementById("skillsDetail");
+  const skillEditor = document.getElementById("skillEditor");
+  const isAdmin = () => !!ME && ME.role === "admin";
+  function skillMsg(id, text, ok) {
+    const m = document.getElementById(id);
+    m.textContent = text; m.className = ok ? "c-modal__ok" : "c-modal__err"; m.hidden = false;
+  }
+  const fmtSkillTime = ts => ts ? new Date(ts * 1000).toLocaleString() : "—";
+  async function loadSkills() {
+    const r = await apiFetch("/api/skills");
+    if (!r.ok) return;
+    const skills = (await r.json()).skills || [];
+    skillsList.innerHTML = "";
+    document.getElementById("skillsEmpty").hidden = skills.length > 0;
+    skills.forEach(s => {
+      const card = el("button", "c-skillcard" + (s.corrupted ? " c-skillcard--corrupt" : ""));
+      card.type = "button";
+      card.appendChild(el("div", "c-skillcard__name", s.corrupted ? "⚠ " + s.id : s.name));
+      card.appendChild(el("div", "c-skillcard__desc",
+        s.corrupted ? "技能文件已损坏，点击查看原因" + (isAdmin() ? "并修复" : "") : s.description));
+      if (!s.corrupted) card.appendChild(el("div", "c-skillcard__meta", s.id + " · 更新于 " + fmtSkillTime(s.updated_at)));
+      card.addEventListener("click", () => openSkill(s.id));
+      skillsList.appendChild(card);
+    });
+  }
+  async function openSkill(id) {
+    skillEditor.hidden = true;
+    const r = await apiFetch("/api/skills/" + encodeURIComponent(id));
+    const body = document.getElementById("skillDetailBody");
+    const editBtn = document.getElementById("skillEdit");
+    const delBtn = document.getElementById("skillDelete");
+    editBtn.hidden = !isAdmin();
+    delBtn.hidden = !isAdmin();
+    skillsDetail.hidden = false;
+    body.innerHTML = "";
+    if (r.ok) {
+      const s = await r.json();
+      document.getElementById("skillDetailTitle").textContent = s.name;
+      document.getElementById("skillDetailMeta").textContent =
+        s.id + " · " + s.description + " · 更新于 " + fmtSkillTime(s.updated_at);
+      const d = el("div", "c-md"); d.innerHTML = mdToHtml(s.body); body.appendChild(d);
+      editBtn.onclick = () => showSkillEditor(s.id, s);
+    } else {
+      const d = await r.json().catch(() => ({}));
+      document.getElementById("skillDetailTitle").textContent = "⚠ " + id;
+      document.getElementById("skillDetailMeta").textContent = "HTTP " + r.status;
+      body.appendChild(el("div", "c-modal__err", d.detail || "加载失败"));
+      editBtn.onclick = () => showSkillEditor(id, null);  // 损坏项：整体覆写修复
+    }
+    delBtn.onclick = () => removeSkill(id);
+  }
+  let editingSkillId = null;  // null = 新建
+  function showSkillEditor(id, s) {
+    editingSkillId = id;
+    skillsDetail.hidden = true; skillEditor.hidden = false;
+    const idInput = document.getElementById("skId");
+    idInput.value = id || ""; idInput.disabled = !!id;
+    document.getElementById("skName").value = s ? s.name : "";
+    document.getElementById("skDesc").value = s ? s.description : "";
+    document.getElementById("skBody").value = s ? s.body : "";
+    document.getElementById("skillEditorTitle").textContent =
+      id ? (s ? "编辑技能：" + id : "修复技能：" + id + "（整体覆写）") : "新建技能";
+    document.getElementById("skEditMsg").hidden = true;
+  }
+  async function saveSkill() {
+    const payload = {
+      name: document.getElementById("skName").value.trim(),
+      description: document.getElementById("skDesc").value.trim(),
+      body: document.getElementById("skBody").value,
+    };
+    const r = editingSkillId
+      ? await apiFetch("/api/skills/" + encodeURIComponent(editingSkillId), {
+          method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
+      : await apiFetch("/api/skills", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: document.getElementById("skId").value.trim(), ...payload }) });
+    if (r.ok) {
+      const s = (await r.json()).skill;
+      skillEditor.hidden = true;
+      await loadSkills();
+      openSkill(s.id);
+      skillMsg("skillMsg", "已保存", true);
+    } else {
+      const d = await r.json().catch(() => ({}));
+      skillMsg("skEditMsg", d.detail || "保存失败：HTTP " + r.status, false);
+    }
+  }
+  async function removeSkill(id) {
+    if (!confirm("删除技能 " + id + "？目录将被真删，不可恢复。")) return;
+    const r = await apiFetch("/api/skills/" + encodeURIComponent(id), { method: "DELETE" });
+    if (r.ok) {
+      skillsDetail.hidden = true;
+      skillMsg("skillMsg", "已删除 " + id, true);
+      loadSkills();
+    } else {
+      const d = await r.json().catch(() => ({}));
+      skillMsg("skillMsg", d.detail || "删除失败：HTTP " + r.status, false);
+    }
+  }
+  function openSkills() {
+    skillsModal.hidden = false;
+    skillsDetail.hidden = true; skillEditor.hidden = true;
+    document.getElementById("skillMsg").hidden = true;
+    document.getElementById("skillNew").hidden = !isAdmin();
+    loadSkills().catch(() => {});
+  }
+  document.getElementById("menuSkills").addEventListener("click", () => { userMenu.hidden = true; openSkills(); });
+  document.getElementById("skillsClose").addEventListener("click", () => { skillsModal.hidden = true; });
+  skillsModal.addEventListener("click", e => { if (e.target === skillsModal) skillsModal.hidden = true; });
+  document.getElementById("skillNew").addEventListener("click", () => showSkillEditor(null, null));
+  document.getElementById("skillBack").addEventListener("click", () => { skillsDetail.hidden = true; });
+  document.getElementById("skCancel").addEventListener("click", () => { skillEditor.hidden = true; });
+  document.getElementById("skSave").addEventListener("click", saveSkill);
 
   // ---- 启动探测：已登录直接 boot，未登录弹登录层 ----
   fetch("/api/auth/me").then(r => r.ok ? r.json() : null).then(me => {
