@@ -267,6 +267,35 @@ async def _require_session(sid: str, user: dict, *, write: bool = False) -> dict
     return meta
 
 
+async def _check_file_access(path: str, user: dict) -> None:
+    """文件 API 三层归属兜底（spec §9，用户拍板）：
+
+    1. 路径落在现存会话子目录 → 会话主人 + admin 可访问；
+    2. sid 形状子目录但会话元数据已不存在（删会话遗留产物）→ 仅 admin；
+    3. 根目录散文件 → 所有登录用户（demo 共享工作区，明示接受）。
+    根校验：local 限工作区子树、sandbox 限 /home/gem 前缀，违反 400。
+    """
+    if not sandbox_reachable():
+        root = local_workspace()
+        target = Path(path).resolve()
+        if not target.is_relative_to(root):
+            raise HTTPException(status_code=400, detail="path must be inside the local workspace")
+        rel = target.relative_to(root)
+        seg = rel.parts[0] if rel.parts else ""
+    else:
+        if path != SANDBOX_WORKING_DIR and not path.startswith(SANDBOX_WORKING_DIR + "/"):
+            raise HTTPException(status_code=400, detail="path must be inside the sandbox working dir")
+        rest = path[len(SANDBOX_WORKING_DIR):].lstrip("/")
+        seg = rest.split("/", 1)[0] if rest else ""
+    if valid_session_id(seg):
+        meta = await asyncio.to_thread(store_get, seg)
+        if meta is None:
+            if user.get("role") != "admin":
+                raise HTTPException(status_code=403, detail="会话已删除的遗留产物仅管理员可访问")
+        elif meta.get("owner", "admin") != user["username"] and user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="无权访问他人会话的产物")
+
+
 def _text_of(content) -> str:
     """Coerce LangChain message content (str | list[prompt parts]) to text."""
     if isinstance(content, str):
@@ -729,11 +758,14 @@ async def list_files(path: str | None = None, session_id: str | None = None, use
     不传 path 时默认列该会话的子目录（产物按会话拆，不传 session_id 就退回根目录）。
     """
     sid = session_id if valid_session_id(session_id) else None
+    await _check_file_access(path or _working_dir(sid), user)
     if not sandbox_reachable():
         root = local_workspace()
         target = Path(path).resolve() if path else Path(_working_dir(sid))
         if not target.is_relative_to(root):
             raise HTTPException(status_code=400, detail="path must be inside the local workspace")
+        # 根列表对非 admin 隐藏孤儿 sid 目录（第 2 类：会话已删的遗留产物）
+        hide_orphans = target == root and user.get("role") != "admin"
 
         def _ls_local() -> list[dict]:
             items = []
@@ -744,6 +776,8 @@ async def list_files(path: str | None = None, session_id: str | None = None, use
             for e in entries:
                 # 只显示 Agent 生成的产物：跳过以点开头的隐藏文件/目录
                 if e.name.startswith("."):
+                    continue
+                if hide_orphans and e.is_dir() and valid_session_id(e.name) and store_get(e.name) is None:
                     continue
                 stat = e.stat()
                 items.append({
@@ -763,6 +797,7 @@ async def list_files(path: str | None = None, session_id: str | None = None, use
 
     client = app.state.client
     path = path or _working_dir(sid)
+    hide_orphans = path == SANDBOX_WORKING_DIR and user.get("role") != "admin"
 
     def _ls() -> list[dict]:
         try:
@@ -778,6 +813,8 @@ async def list_files(path: str | None = None, session_id: str | None = None, use
             name = full.rstrip("/").rsplit("/", 1)[-1] or full
             # 只显示 Agent 生成的产物：跳过以点开头的隐藏文件/系统目录
             if name.startswith("."):
+                continue
+            if hide_orphans and getattr(f, "is_directory", False) and valid_session_id(name) and store_get(name) is None:
                 continue
             items.append({
                 "name": name,
@@ -798,6 +835,7 @@ async def list_files(path: str | None = None, session_id: str | None = None, use
 @app.get("/api/file")
 async def read_file(path: str, user: dict = Depends(current_user)):
     """Read a file's text content: sandbox file API, or local disk when degraded."""
+    await _check_file_access(path, user)
     if not sandbox_reachable():
         root = local_workspace()
         target = Path(path).resolve()
@@ -833,6 +871,7 @@ async def open_in_sandbox(req: OpenRequest, user: dict = Depends(current_user)):
     local 模式：用宿主机默认浏览器打开 file:// 地址（沙箱桌面不可用）。
     """
     path = req.path or ""
+    await _check_file_access(path, user)
     if not sandbox_reachable():
         root = local_workspace()
         target = Path(path).resolve()

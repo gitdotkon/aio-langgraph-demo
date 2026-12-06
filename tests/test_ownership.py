@@ -124,5 +124,57 @@ with TestClient(web_app.app) as admin:
     check("旧会话 admin 可读", admin.get(f"/api/sessions/{legacy}").status_code == 200)
     check("旧会话 alice 404", alice.get(f"/api/sessions/{legacy}").status_code == 404)
 
+    case("文件三层兜底（local 模式）")
+    ROOT = Path(os.environ["LOCAL_WORKSPACE_DIR"])
+    # 第 1 类：alice 现存会话子目录
+    (ROOT / sa).mkdir(parents=True, exist_ok=True)
+    (ROOT / sa / "report.md").write_text("alice 的报告", encoding="utf-8")
+    check("本人读自己会话产物 200", alice.get("/api/file", params={"path": str(ROOT / sa / "report.md")}).status_code == 200)
+    check("bob 读他人会话产物 403", bob.get("/api/file", params={"path": str(ROOT / sa / "report.md")}).status_code == 403)
+    check("admin 读他人会话产物 200（只读豁免）", admin.get("/api/file", params={"path": str(ROOT / sa / "report.md")}).status_code == 200)
+    check("bob 列他人会话目录 403", bob.get("/api/files", params={"path": str(ROOT / sa)}).status_code == 403)
+    check("bob 带 session_id 列他人目录 403", bob.get("/api/files", params={"session_id": sa}).status_code == 403)
+    check("bob open 他人产物 403", bob.post("/api/open", json={"path": str(ROOT / sa / "report.md")}).status_code == 403)
+    # 第 2 类：孤儿 sid 目录（会话已删）
+    orphan = ss.create_session(owner="alice")["id"]
+    (ROOT / orphan).mkdir(parents=True, exist_ok=True)
+    (ROOT / orphan / "left.md").write_text("遗留", encoding="utf-8")
+    ss.delete_session(orphan)
+    check("孤儿目录仅 admin 可读", admin.get("/api/file", params={"path": str(ROOT / orphan / "left.md")}).status_code == 200)
+    check("孤儿目录 alice 也 403（会话已不存在）", alice.get("/api/file", params={"path": str(ROOT / orphan / "left.md")}).status_code == 403)
+    # 第 3 类：根目录散文件
+    (ROOT / "shared.md").write_text("散文件", encoding="utf-8")
+    for name, c in [("alice", alice), ("bob", bob), ("admin", admin)]:
+        check(f"根散文件 {name} 可读", c.get("/api/file", params={"path": str(ROOT / "shared.md")}).status_code == 200)
+    # 根列表隐藏孤儿目录
+    names_bob = [f["name"] for f in bob.get("/api/files", params={"path": str(ROOT)}).json()["files"]]
+    check("非 admin 根列表隐藏孤儿目录", orphan not in names_bob, str(names_bob))
+    names_admin = [f["name"] for f in admin.get("/api/files", params={"path": str(ROOT)}).json()["files"]]
+    check("admin 根列表可见孤儿目录", orphan in names_admin)
+    # 路径穿越（Review Focus 3）
+    check("../ 穿越 400", alice.get("/api/file", params={"path": str(ROOT / ".." / "outside.txt")}).status_code == 400)
+    check("工作区外绝对路径 400", alice.get("/api/file", params={"path": "/etc/passwd"}).status_code == 400)
+    check("open 穿越 400", alice.post("/api/open", json={"path": str(ROOT / ".." / "x")}).status_code == 400)
+
+    case("文件归属（sandbox 模式，假 client）")
+    from types import SimpleNamespace  # noqa: E402
+
+    class _FakeFileAPI:
+        def read_file(self, file=None, start_line=0, end_line=6000):
+            return SimpleNamespace(data=SimpleNamespace(content="沙箱内容"))
+
+        def list_path(self, path=None, include_size=True):
+            return SimpleNamespace(data=SimpleNamespace(files=[]))
+
+    real_client = web_app.app.state.client
+    web_app.app.state.client = SimpleNamespace(file=_FakeFileAPI())
+    web_app.sandbox_reachable = lambda: True
+    check("sandbox 根外路径 400", alice.get("/api/file", params={"path": "/etc/passwd"}).status_code == 400)
+    check("sandbox 他人会话目录 403", bob.get("/api/file", params={"path": f"/home/gem/{sa}/report.md"}).status_code == 403)
+    check("sandbox 本人会话 200", alice.get("/api/file", params={"path": f"/home/gem/{sa}/report.md"}).status_code == 200)
+    check("sandbox 根散文件全员可读", bob.get("/api/file", params={"path": "/home/gem/shared.md"}).status_code == 200)
+    web_app.app.state.client = real_client
+    web_app.sandbox_reachable = lambda: False
+
 print("\n" + ("全部通过" if not FAILURES else f"{len(FAILURES)} 条失败: {FAILURES}"))
 sys.exit(1 if FAILURES else 0)
