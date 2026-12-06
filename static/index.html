@@ -629,6 +629,80 @@
     .c-a2ui__form .c-btn { align-self: stretch; width: 100%; }
   }
 
+  /* ============ 登录层 / 用户菜单 / 弹窗（平台认证） ============ */
+  .c-login {
+    position: fixed; inset: 0; z-index: 100;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(255, 255, 255, .72);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+  }
+  .c-login[hidden] { display: none; }
+  .c-login__card {
+    width: min(360px, calc(100vw - 48px));
+    background: var(--c-bg); border-radius: var(--c-radius);
+    box-shadow: 0 8px 40px rgba(0, 0, 0, .12);
+    padding: 28px 26px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .c-login__logo {
+    width: 44px; height: 44px; border-radius: 12px; margin: 0 auto;
+    background: var(--c-primary); color: var(--c-primary-fg);
+    display: grid; place-items: center; font-weight: 700; font-size: 16px;
+  }
+  .c-login__title { margin: 0; text-align: center; font-size: 17px; }
+  .c-login__error { color: var(--c-error); font-size: 12px; text-align: center; }
+  .c-login__card .c-btn { justify-content: center; height: 40px; }
+  .c-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--c-fg-muted); }
+  .c-field input, .c-field textarea, .c-field select {
+    font: inherit; color: var(--c-fg); background: var(--c-surface);
+    border: 1px solid var(--c-border); border-radius: var(--c-radius-sm);
+    padding: 8px 12px; outline: none; width: 100%;
+  }
+  .c-field textarea { resize: vertical; min-height: 72px; }
+  .c-field input:focus, .c-field textarea:focus, .c-field select:focus { border-color: var(--c-primary); }
+  .c-usermenu { position: relative; flex: none; }
+  .c-usermenu__btn {
+    appearance: none; border: 1px solid var(--c-border); background: #ffffff;
+    color: var(--c-fg); font: inherit; font-size: 12px; font-weight: 500;
+    padding: 5px 14px; border-radius: 980px; cursor: pointer;
+    max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .c-usermenu__btn:hover { background: var(--c-surface); }
+  .c-usermenu__btn:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; }
+  .c-usermenu__drop {
+    position: absolute; right: 0; top: calc(100% + 8px); min-width: 160px;
+    background: var(--c-bg); border-radius: var(--c-radius-sm);
+    box-shadow: 0 8px 30px rgba(0, 0, 0, .14); padding: 6px; z-index: 60;
+    display: flex; flex-direction: column;
+  }
+  .c-usermenu__drop[hidden] { display: none; }
+  .c-usermenu__item {
+    border: 0; background: none; text-align: left; padding: 8px 12px;
+    border-radius: 8px; font: inherit; font-size: 13px; color: var(--c-fg); cursor: pointer;
+    white-space: nowrap;
+  }
+  .c-usermenu__item:hover { background: var(--c-surface); }
+  .c-modal {
+    position: fixed; inset: 0; z-index: 90;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(0, 0, 0, .25);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  }
+  .c-modal[hidden] { display: none; }
+  .c-modal__card {
+    width: min(680px, calc(100vw - 40px)); max-height: calc(100dvh - 80px);
+    overflow: auto; overscroll-behavior: contain;
+    background: var(--c-bg); border-radius: var(--c-radius);
+    box-shadow: 0 12px 48px rgba(0, 0, 0, .18); padding: 22px 24px;
+  }
+  .c-modal__head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .c-modal__title { margin: 0; font-size: 16px; flex: 1; }
+  .c-modal__section { margin-top: 18px; }
+  .c-modal__section h3 { margin: 0 0 8px; font-size: 13px; color: var(--c-fg-muted); font-weight: 600; }
+  .c-modal__note { font-size: 12px; color: var(--c-fg-muted); }
+  .c-modal__ok { font-size: 12px; color: var(--c-ok); }
+  .c-modal__err { font-size: 12px; color: var(--c-error); }
+
   /* 触控设备：扩大点击热区，不依赖 hover 反馈 */
   @media (hover: none) and (pointer: coarse) {
     .c-btn { min-height: 40px; }
@@ -650,6 +724,14 @@
     <div class="c-viewswitch" role="group" aria-label="切换视图（窄屏专用）">
       <button class="c-viewswitch__btn c-viewswitch__btn--active" id="viewChat" type="button" aria-pressed="true">💬 对话</button>
       <button class="c-viewswitch__btn" id="viewPanel" type="button" aria-pressed="false" title="沙箱画面 / 文件 / 日志">🧩 面板</button>
+    </div>
+    <div class="c-usermenu" id="userMenuWrap" hidden>
+      <button class="c-usermenu__btn" id="userBtn" type="button" aria-haspopup="true" title="用户菜单">👤 -</button>
+      <div class="c-usermenu__drop" id="userMenu" hidden>
+        <button class="c-usermenu__item" id="menuPersonal" type="button">👤 个人中心</button>
+        <button class="c-usermenu__item" id="menuAdmin" type="button" hidden>🛠 管理后台</button>
+        <button class="c-usermenu__item" id="menuLogout" type="button">⎋ 退出登录</button>
+      </div>
     </div>
   </header>
 
@@ -748,6 +830,22 @@
   </div>
 </div>
 
+<!-- 登录层：未登录/令牌失效时全屏遮罩（启动探测与 apiFetch 401 兜底触发） -->
+<div class="c-login" id="loginOverlay" hidden>
+  <form class="c-login__card" id="loginForm">
+    <div class="c-login__logo" aria-hidden="true">AI</div>
+    <h2 class="c-login__title">登录 AIO DeepAgents</h2>
+    <label class="c-field"><span>用户名</span>
+      <input id="loginUser" autocomplete="username" autocapitalize="off" spellcheck="false" required>
+    </label>
+    <label class="c-field"><span>密码</span>
+      <input id="loginPass" type="password" autocomplete="current-password" required>
+    </label>
+    <div class="c-login__error" id="loginError" hidden></div>
+    <button class="c-btn" type="submit">登录</button>
+  </form>
+</div>
+
 <script>
 (() => {
   "use strict";
@@ -766,25 +864,41 @@
   let CURRENT = null;     // 当前会话 id
   const PLAN_MODE = {};   // sid -> 开关状态，与磁盘 last_plan_mode 同步
   let DEFAULT_PLAN_MODE = true;  // 新会话的默认开关，取 /api/config.default_plan_mode
-  const CONFIG_READY = fetch("/api/config").then(r => r.json()).then(c => {
-    const meta = document.getElementById("sandboxMeta");
-    DEFAULT_TASK = c.default_task || DEFAULT_TASK;
-    if (c.mode === "local") {
-      const reason = c.sandbox_error ? "（" + c.sandbox_error.split(":")[0] + "）" : "";
-      meta.textContent = "⚠ 本地模式（沙箱不可达" + reason + "）· 工作目录: " + (c.working_dir || "-");
-      meta.title = meta.textContent;  // 窄屏被省略号截断时，完整信息留在 title 里
-      // 本地模式无沙箱桌面，禁用浏览器画面回显；文件面板改指向本地工作区
-      const btn = document.getElementById("toggleScreen");
-      if (btn) { btn.disabled = true; btn.textContent = "不可用"; }
-      const ph = document.getElementById("screenPlaceholder");
-      if (ph) ph.textContent = "当前为本地模式，无沙箱浏览器画面回显。";
-      if (c.working_dir) ROOT_PATH = c.working_dir;
-    } else {
-      meta.textContent = "sandbox: " + c.sandbox_url + " · 沙箱模式";
-      meta.title = "会话数据目录: " + (c.sessions_root || "-");
-    }
-    DEFAULT_PLAN_MODE = c.default_plan_mode !== false;
-  });
+  // 启动链整体收进 boot()：登录确认后才跑（未登录时业务 API 全 401）
+  let CONFIG_READY = null;
+  let booted = false;
+  let ME = null;
+  function boot() {
+    if (booted) return;
+    booted = true;
+    CONFIG_READY = apiFetch("/api/config").then(r => r.json()).then(c => {
+      const meta = document.getElementById("sandboxMeta");
+      DEFAULT_TASK = c.default_task || DEFAULT_TASK;
+      if (c.mode === "local") {
+        const reason = c.sandbox_error ? "（" + c.sandbox_error.split(":")[0] + "）" : "";
+        meta.textContent = "⚠ 本地模式（沙箱不可达" + reason + "）· 工作目录: " + (c.working_dir || "-");
+        meta.title = meta.textContent;  // 窄屏被省略号截断时，完整信息留在 title 里
+        // 本地模式无沙箱桌面，禁用浏览器画面回显；文件面板改指向本地工作区
+        const btn = document.getElementById("toggleScreen");
+        if (btn) { btn.disabled = true; btn.textContent = "不可用"; }
+        const ph = document.getElementById("screenPlaceholder");
+        if (ph) ph.textContent = "当前为本地模式，无沙箱浏览器画面回显。";
+        if (c.working_dir) ROOT_PATH = c.working_dir;
+      } else {
+        meta.textContent = "sandbox: " + c.sandbox_url + " · 沙箱模式";
+        meta.title = "会话数据目录: " + (c.sessions_root || "-");
+      }
+      DEFAULT_PLAN_MODE = c.default_plan_mode !== false;
+    });
+    // 等 config 拿模式，再拉会话列表并接回最近一次会话
+    CONFIG_READY.then(loadSessions).then(async open => {
+      if (!open.length) { await newSessionTab(); return; }
+      const last = open.slice().sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))[0];
+      await switchSession(last.id);
+    }).catch(e => addError("初始化失败：" + e));
+    // config 就绪（确定模式与根路径）后预拉一次文件数
+    CONFIG_READY.catch(() => {}).then(refreshFiles);
+  }
 
   // ---- 渲染辅助 ----
   function el(tag, cls, text) {
@@ -1194,7 +1308,7 @@
 
   async function loadSessions() {
     try {
-      const r = await fetch("/api/sessions?include_closed=true");
+      const r = await apiFetch("/api/sessions?include_closed=true");
       if (r.ok) SESSIONS = (await r.json()).sessions || [];
     } catch (_) {}
     SESSIONS.forEach(s => {
@@ -1241,7 +1355,7 @@
   async function createSession(opts) {
     const o = opts || {};
     try {
-      const r = await fetch("/api/sessions", {
+      const r = await apiFetch("/api/sessions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: o.title || "", plan_mode: o.plan_mode !== false }),
@@ -1256,7 +1370,7 @@
 
   async function patchSession(sid, body) {
     try {
-      await fetch("/api/sessions/" + sid, {
+      await apiFetch("/api/sessions/" + sid, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -1419,7 +1533,7 @@
       return;
     }
     try {
-      const r = await fetch("/api/runs", {
+      const r = await apiFetch("/api/runs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1445,7 +1559,7 @@
   async function stopCurrent() {
     if (!currentRunId) return;
     stopBtn.disabled = true;
-    try { await fetch("/api/runs/" + currentRunId + "/stop", { method: "POST" }); }
+    try { await apiFetch("/api/runs/" + currentRunId + "/stop", { method: "POST" }); }
     catch (_) { stopBtn.disabled = false; }
     // 服务端会推送 end(cancelled) → finishRun 收尾
   }
@@ -1474,7 +1588,7 @@
   async function pollRuns() {
     if (!CURRENT) return;
     try {
-      const r = await fetch("/api/runs?session_id=" + encodeURIComponent(CURRENT));
+      const r = await apiFetch("/api/runs?session_id=" + encodeURIComponent(CURRENT));
       if (!r.ok) return;
       renderChips((await r.json()).runs || []);
     } catch (_) {}
@@ -1550,7 +1664,7 @@
     syncPlanToggle();
     let d;
     try {
-      const r = await fetch("/api/sessions/" + sid);
+      const r = await apiFetch("/api/sessions/" + sid);
       if (!r.ok) {
         log.innerHTML = "";
         addError("读取会话历史失败：HTTP " + r.status);
@@ -1577,12 +1691,7 @@
     if (d.running_run) attach(d.running_run, { skip: 0 });
   }
 
-  // ---- 启动：等 config 拿模式，再拉会话列表并接回最近一次会话 ----
-  CONFIG_READY.then(loadSessions).then(async open => {
-    if (!open.length) { await newSessionTab(); return; }
-    const last = open.slice().sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))[0];
-    await switchSession(last.id);
-  }).catch(e => addError("初始化失败：" + e));
+  // ---- 启动链已移入 boot()（登录确认后触发，见文件末尾认证段） ----
 
   // ---- 沙箱画面轮询 ----
   const img = document.getElementById("screenImg");
@@ -1594,7 +1703,7 @@
   async function pullFrame() {
     if (!panelVisible()) return;   // 窄屏且当前在对话视图：不浪费请求
     try {
-      const r = await fetch("/api/screenshot?ts=" + Date.now());
+      const r = await apiFetch("/api/screenshot?ts=" + Date.now());
       if (!r.ok) throw new Error("HTTP " + r.status);
       const blob = await r.blob();
       const url = URL.createObjectURL(blob);
@@ -1783,7 +1892,7 @@
 
   // ---- 目录树 ----
   async function listDir(path) {
-    const r = await fetch("/api/files?path=" + encodeURIComponent(path));
+    const r = await apiFetch("/api/files?path=" + encodeURIComponent(path));
     if (!r.ok) throw new Error("HTTP " + r.status);
     return (await r.json()).files || [];
   }
@@ -1862,7 +1971,7 @@
     viewer.classList.add("c-viewer--open");
     viewerBody.innerHTML = '<div class="c-files__empty">加载中…</div>';
     try {
-      const r = await fetch("/api/file?path=" + encodeURIComponent(f.path));
+      const r = await apiFetch("/api/file?path=" + encodeURIComponent(f.path));
       if (!r.ok) throw new Error("HTTP " + r.status);
       currentFile.content = ((await r.json()).content || "");
     } catch (e) { currentFile.error = "无法读取：" + e.message; }
@@ -1901,7 +2010,7 @@
     const btn = document.getElementById("viewerOpen");
     if (btn) { btn.disabled = true; btn.textContent = "打开中…"; }
     try {
-      const r = await fetch("/api/open", {
+      const r = await apiFetch("/api/open", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path }),
@@ -1990,8 +2099,72 @@
     window.addEventListener("resize", () => { if (window.innerWidth <= 900) return; setWidth(currentWidth()); });
   })();
 
-  // 启动时先等 /api/config 就绪（确定模式与根路径）再预拉一次文件数
-  CONFIG_READY.catch(() => {}).then(refreshFiles);
+  // ================= 平台认证：登录层 / 用户区 / 统一 401 =================
+  const loginOverlay = document.getElementById("loginOverlay");
+  const loginForm = document.getElementById("loginForm");
+  const loginError = document.getElementById("loginError");
+  const userWrap = document.getElementById("userMenuWrap");
+  const userBtn = document.getElementById("userBtn");
+  const userMenu = document.getElementById("userMenu");
+
+  // 统一 fetch 包装：任何业务请求 401 → 弹登录层（Cookie 过期/被清时兜底）
+  async function apiFetch(url, opts) {
+    const r = await fetch(url, opts);
+    if (r.status === 401) { showLogin(); throw new Error("未登录"); }
+    return r;
+  }
+  function showLogin() {
+    loginOverlay.hidden = false;
+    document.getElementById("loginUser").focus();
+  }
+  function hideLogin() { loginOverlay.hidden = true; loginError.hidden = true; }
+  function setUser(me) {
+    ME = me;
+    userWrap.hidden = false;
+    const org = me.org || {};
+    const label = org.display_name || org.title;
+    userBtn.textContent = "👤 " + me.username + (label ? " · " + label : "");
+    userBtn.title = me.username + (org.title ? " · " + org.title : "") + (org.department ? " · " + org.department : "");
+    document.getElementById("menuAdmin").hidden = me.role !== "admin";
+  }
+  loginForm.addEventListener("submit", async e => {
+    e.preventDefault();
+    loginError.hidden = true;
+    try {
+      const r = await fetch("/api/auth/login", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: document.getElementById("loginUser").value.trim(),
+          password: document.getElementById("loginPass").value,
+        }),
+      });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        loginError.textContent = d.detail || "登录失败：HTTP " + r.status;
+        loginError.hidden = false;
+        return;
+      }
+      const me = await (await fetch("/api/auth/me")).json();
+      hideLogin(); setUser(me); boot();
+    } catch (err) {
+      loginError.textContent = String(err); loginError.hidden = false;
+    }
+  });
+  userBtn.addEventListener("click", e => { e.stopPropagation(); userMenu.hidden = !userMenu.hidden; });
+  document.addEventListener("click", () => { userMenu.hidden = true; });
+  userMenu.addEventListener("click", e => e.stopPropagation());
+  document.getElementById("menuLogout").addEventListener("click", async () => {
+    try { await fetch("/api/auth/logout", { method: "POST" }); } catch (_) {}
+    location.reload();
+  });
+  // 个人中心 / 管理后台的弹窗接线在后续任务补上（先占位关菜单）
+  document.getElementById("menuPersonal").addEventListener("click", () => { userMenu.hidden = true; });
+  document.getElementById("menuAdmin").addEventListener("click", () => { userMenu.hidden = true; });
+
+  // ---- 启动探测：已登录直接 boot，未登录弹登录层 ----
+  fetch("/api/auth/me").then(r => r.ok ? r.json() : null).then(me => {
+    if (me) { setUser(me); boot(); } else { showLogin(); }
+  }).catch(() => showLogin());
 
   input.focus();
 })();
