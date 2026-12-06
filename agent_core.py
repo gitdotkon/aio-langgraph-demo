@@ -18,6 +18,7 @@ from deepagents.backends import LocalShellBackend
 from langchain.chat_models.base import init_chat_model
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from policy import wrap_backend
 from sandbox_backend import AIOSandboxBackend
 from session_store import valid_session_id
 
@@ -303,7 +304,7 @@ def session_subdir(base: str, session_id: str | None) -> str:
     return base.rstrip("/") + "/" + str(session_id)
 
 
-def open_backend(client: Sandbox | None = None, session_id: str | None = None):
+def open_backend(client: Sandbox | None = None, session_id: str | None = None, *, user: dict | None = None):
     """选择执行后端：优先 AIO Sandbox，连不通降级本地 runtime。
 
     - 沙箱可达：AIOSandboxBackend（mode="sandbox"，working_dir="/home/gem"）
@@ -312,7 +313,8 @@ def open_backend(client: Sandbox | None = None, session_id: str | None = None):
     传入 session_id 时，工作目录下沉到会话子目录并自动创建（沙箱下 shell 会话的
     exec_dir 仍是根工作目录，靠提示词里的绝对路径写入，避免重建持久 shell 会话）。
     两类后端都暴露 working_dir / mode 属性供调用方区分模式。
-    沙箱路径是阻塞网络调用，异步上下文请用 asyncio.to_thread()；
+    返回值一律经 policy.wrap_backend 包装（两种模式都过硬拦截钩子；user 预留
+    给将来策略引擎）。沙箱路径是阻塞网络调用，异步上下文请用 asyncio.to_thread()；
     用完后调 .close()（LocalShellBackend 没有 close，请先用 getattr 保护）。
     """
     if sandbox_reachable():
@@ -325,7 +327,7 @@ def open_backend(client: Sandbox | None = None, session_id: str | None = None):
                 backend.working_dir = wd
             except Exception:
                 pass  # 建目录失败就退回根工作目录，不让整个 run 卡在此
-        return backend
+        return wrap_backend(backend, user)
     root = local_workspace()
     wd = session_subdir(str(root), session_id)
     if wd != str(root):
@@ -339,7 +341,7 @@ def open_backend(client: Sandbox | None = None, session_id: str | None = None):
     )
     backend.mode = "local"
     backend.working_dir = str(root)
-    return backend
+    return wrap_backend(backend, user)
 
 
 def messages_from_dicts(dicts: list[dict]) -> list:
