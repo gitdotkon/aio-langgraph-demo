@@ -121,18 +121,24 @@ check("secret.key 权限 0600", mode == 0o600, oct(mode))
 case("损坏兜底")
 (Path(ps.platform_dir()) / "company.json").write_text("{ broken", encoding="utf-8")
 check("company 损坏重建为空默认", ps.get_company().get("name", "") == "")
-users_path = Path(ps.platform_dir()) / "users.json"
-users_path.write_text("{ broken", encoding="utf-8")
+db_path = Path(ps.platform_dir()) / "platform.db"
+db_path.write_bytes(b"this is not a sqlite database at all" * 40)
 try:
     ps.list_users()
     ok = False
 except RuntimeError:
     ok = True
-check("users 损坏必须报错（不能静默重建 admin）", ok)
-check("损坏的 users.json 原样保留", users_path.read_text(encoding="utf-8") == "{ broken")
+check("DB 损坏必须报错（不能静默重建 admin）", ok)
+check("损坏的 platform.db 原样保留", db_path.read_bytes().startswith(b"this is not"))
+try:
+    ps.get_user("admin")
+    ok = False
+except RuntimeError:
+    ok = True
+check("DB 损坏时 get_user 同样 fail-closed", ok)
 
-# ------------------------------------------- bootstrap 失败不留半截 users.json
-case("bootstrap 失败不留半截 users.json")
+# ------------------------------------------- bootstrap 失败不留半截存储
+case("bootstrap 失败不留半截存储")
 fresh = tempfile.mkdtemp(prefix="platform-bootstrap-")
 os.environ["PLATFORM_DIR"] = fresh
 os.environ["ADMIN_INITIAL_PASSWORD"] = ""
@@ -142,10 +148,20 @@ try:
 except ValueError:
     ok = True
 check("空初始密码 bootstrap 报错", ok)
-check("不留半截 users.json（否则永久锁死）", not (Path(fresh) / "users.json").exists())
+check("不留半截 DB（否则永久锁死）", not (Path(fresh) / "platform.db").exists())
 os.environ["ADMIN_INITIAL_PASSWORD"] = "recover-pass"
 check("修正后重试成功", ps.bootstrap()["admin_created"] is True)
 check("恢复后 admin 可用", ps.authenticate("admin", "recover-pass") is not None)
+
+# ------------------------------------------------------------- bootstrap 幂等
+case("bootstrap 幂等")
+fresh2 = tempfile.mkdtemp(prefix="platform-idemp-")
+os.environ["PLATFORM_DIR"] = fresh2
+os.environ["ADMIN_INITIAL_PASSWORD"] = "idem-pass"
+check("首次建 admin", ps.bootstrap()["admin_created"] is True)
+check("二次不重建", ps.bootstrap()["admin_created"] is False)
+check("admin 仍在且可认证", ps.authenticate("admin", "idem-pass") is not None)
+check("用户数不翻倍", len(ps.list_users()) == 1)
 
 print("\n" + ("全部通过" if not FAILURES else f"{len(FAILURES)} 条失败: {FAILURES}"))
 sys.exit(1 if FAILURES else 0)

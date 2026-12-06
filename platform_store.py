@@ -1,15 +1,17 @@
-"""平台级数据的本地文件存储：公司属性 + 本地账号 + Cookie secret。
+"""平台级数据的本地存储：公司属性 + 本地账号 + Cookie secret。
 
-设计要点（见 docs/superpowers/specs/2026-12-06-enterprise-context-design.md §6）：
+设计要点（见 docs/superpowers/specs/2026-12-07-sqlite-user-store-design.md）：
 
-* 本模块是**唯一**允许碰 `data/platform/` 的地方（仿 session_store 哲学）：
-  JSON 文件 + 原子替换（tmp + os.replace）+ threading 锁；
+* 本模块是**唯一**允许碰 `data/platform/` 的地方；
+* 用户存储为 SQLite（stdlib sqlite3，WAL）：`platform.db` 的 users 表，
+  org/personal 存 JSON 文本列；对外动词与 JSON 时代逐字一致；
 * 所有权分离：`set_org`（管理员动词）与 `set_personal`（用户本人动词）物理分开，
   API 层分别校验角色——组织身份与个人偏好不是一个逻辑；
 * 停用用 active=false，不做硬删除（避免会话孤儿）；
-* **users.json 损坏时报错保留原文件，绝不静默重建**——重建会造出默认密码的
-  admin，等于认证绕过。只有"文件缺失"才 bootstrap admin；
-* company.json 损坏可安全重建为空默认（公司属性不是凭据）。
+* **platform.db 损坏时报错保留原文件，绝不静默重建**——重建会造出默认密码的
+  admin，等于认证绕过。只有全新环境才 bootstrap admin；
+* company.json / secret.key 仍为文件（原子替换 tmp + os.replace）；
+  company.json 损坏可安全重建为空默认（公司属性不是凭据）。
 """
 
 from __future__ import annotations
@@ -20,14 +22,15 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 #: 用户名只允许小写字母/数字/下划线/连字符：防路径穿越（同 SID_RE 思路）
 USERNAME_RE = re.compile(r"^[a-z0-9_-]{3,32}$")
 
-USERS_VERSION = 1
 COMPANY_VERSION = 1
 ROLES = {"user", "admin"}
 COMPANY_FIELDS = ("name", "industry", "glossary", "policies", "extra")
@@ -78,65 +81,99 @@ def verify_password_hash(password: str, stored: str) -> bool:
         return False
 
 
-# ------------------------------------------------------------------ users.json
+# ------------------------------------------------------------------ users（SQLite）
 
 def _empty_org() -> dict:
     return {"display_name": "", "title": "", "department": "", "permissions": []}
 
 
-def _users_path() -> Path:
-    return platform_dir() / "users.json"
+def _db_path() -> Path:
+    return platform_dir() / "platform.db"
 
 
-def _read_users() -> dict:
-    """读 users.json；缺失 → bootstrap admin；损坏 → RuntimeError（绝不重建）。"""
-    path = _users_path()
+def _connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(_db_path(), timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _init_db(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS users("
+        "username TEXT PRIMARY KEY, password_hash TEXT NOT NULL, role TEXT NOT NULL, "
+        "active INTEGER NOT NULL, org TEXT NOT NULL, personal TEXT NOT NULL, "
+        "created_at REAL NOT NULL, updated_at REAL NOT NULL)"
+    )
+    conn.commit()
+
+
+def _row_to_user(row: sqlite3.Row) -> dict:
+    u = dict(row)
+    u["active"] = bool(u["active"])
+    u["org"] = json.loads(u["org"])
+    u["personal"] = json.loads(u["personal"])
+    return u
+
+
+def _user_values(u: dict) -> tuple:
+    return (
+        u["username"], u["password_hash"], u["role"], int(u["active"]),
+        json.dumps(u["org"], ensure_ascii=False), json.dumps(u["personal"], ensure_ascii=False),
+        u["created_at"], u["updated_at"],
+    )
+
+
+_INSERT_USER = (
+    "INSERT INTO users(username,password_hash,role,active,org,personal,created_at,updated_at) "
+    "VALUES(?,?,?,?,?,?,?,?)"
+)
+_UPDATE_USER = (
+    "UPDATE users SET password_hash=?,role=?,active=?,org=?,personal=?,created_at=?,updated_at=? "
+    "WHERE username=?"
+)
+
+
+def _open_checked() -> sqlite3.Connection:
+    """开 DB；缺失 → 先 bootstrap；损坏 → RuntimeError（绝不删/重建）。"""
+    if not _db_path().exists():
+        bootstrap()
     try:
-        raw = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        _bootstrap_admin()
-        return _read_users()
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        raise RuntimeError(f"users.json 损坏（{path}）：拒绝静默重建以免造出默认密码 admin，请人工修复") from None
-    if not isinstance(data, dict) or not isinstance(data.get("users"), list):
-        raise RuntimeError(f"users.json 形状非法（{path}）：拒绝静默重建，请人工修复")
-    return data
-
-
-def _bootstrap_admin() -> None:
-    # 先构造完整 admin 记录（校验失败在任何落盘之前抛出），再一次性原子写——
-    # 不能先写空文件再 create_user：失败会留下半截 users.json，下次启动
-    # 以为已 bootstrap，永久静默锁死（无 admin 可登录）
-    user = _build_user("admin", os.getenv("ADMIN_INITIAL_PASSWORD", "admin123"), role="admin")
-    _atomic_write(_users_path(), {"version": USERS_VERSION, "users": [user]})
+        conn = _connect()
+        conn.execute("SELECT count(*) FROM users").fetchone()  # 完整性探测
+        return conn
+    except sqlite3.DatabaseError:
+        raise RuntimeError(
+            f"platform.db 损坏（{_db_path()}）：拒绝静默重建以免造出默认密码 admin，请人工修复"
+        ) from None
 
 
 def bootstrap() -> dict:
-    """确保 users.json（缺失则建 admin）与 secret.key 存在。返回启动信息。"""
+    """确保 platform.db（全新则建 admin）与 secret.key 存在。返回启动信息。"""
     with _users_lock:
-        existed = _users_path().exists()
-        if not existed:
-            _bootstrap_admin()
+        created = False
+        if not _db_path().exists():
+            # 先构造完整 admin 记录（校验失败在任何落盘之前抛出），再建库单条 INSERT——
+            # 失败不留半截 DB，避免下次启动以为已 bootstrap 而永久锁死
+            admin = _build_user("admin", os.getenv("ADMIN_INITIAL_PASSWORD", "admin123"), role="admin")
+            with closing(_connect()) as conn:
+                _init_db(conn)
+                conn.execute(_INSERT_USER, _user_values(admin))
+                conn.commit()
+                created = True
     cookie_secret()
-    return {"admin_created": not existed}
-
-
-def _find_user(data: dict, username: str) -> dict | None:
-    for u in data["users"]:
-        if isinstance(u, dict) and u.get("username") == username:
-            return u
-    return None
+    return {"admin_created": created}
 
 
 def list_users() -> list[dict]:
-    return [dict(u) for u in _read_users()["users"] if isinstance(u, dict)]
+    with _users_lock, closing(_open_checked()) as conn:
+        return [_row_to_user(r) for r in conn.execute("SELECT * FROM users ORDER BY created_at")]
 
 
 def get_user(username: str) -> dict | None:
-    u = _find_user(_read_users(), username)
-    return dict(u) if u else None
+    with _users_lock, closing(_open_checked()) as conn:
+        row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+        return _row_to_user(row) if row else None
 
 
 def _validate_org(org: dict) -> dict:
@@ -177,35 +214,40 @@ def _build_user(username: str, password: str, *, role: str = "user", org: dict |
 
 def create_user(username: str, password: str, *, role: str = "user", org: dict | None = None) -> dict:
     user = _build_user(username, password, role=role, org=org)
-    with _users_lock:
-        data = _read_users()
-        if _find_user(data, username) is not None:
-            raise ValueError(f"用户名已存在: {username}")
-        data["users"].append(user)
-        _atomic_write(_users_path(), data)
+    with _users_lock, closing(_open_checked()) as conn:
+        try:
+            conn.execute(_INSERT_USER, _user_values(user))
+            conn.commit()
+        except sqlite3.IntegrityError:
+            raise ValueError(f"用户名已存在: {username}") from None
         return dict(user)
 
 
 def authenticate(username: str, password: str) -> dict | None:
     """active 且密码正确才返回用户；否则 None（不区分原因，防枚举）。"""
-    u = _find_user(_read_users(), username)
+    u = get_user(username)
     if u is None or not u.get("active", False):
         return None
     if not verify_password_hash(password, u.get("password_hash") or ""):
         return None
-    return dict(u)
+    return u
 
 
 def _mutate_user(username: str, fn) -> dict:
     """加锁读-改-写单个用户；fn(user) 原地修改。所有写动词共用。"""
-    with _users_lock:
-        data = _read_users()
-        u = _find_user(data, username)
-        if u is None:
+    with _users_lock, closing(_open_checked()) as conn:
+        row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+        if row is None:
             raise UserNotFound(username)
+        u = _row_to_user(row)
         fn(u)
         u["updated_at"] = time.time()
-        _atomic_write(_users_path(), data)
+        conn.execute(_UPDATE_USER, (
+            u["password_hash"], u["role"], int(u["active"]),
+            json.dumps(u["org"], ensure_ascii=False), json.dumps(u["personal"], ensure_ascii=False),
+            u["created_at"], u["updated_at"], username,
+        ))
+        conn.commit()
         return dict(u)
 
 
