@@ -25,7 +25,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 #: 用户名只允许小写字母/数字/下划线/连字符：防路径穿越（同 SID_RE 思路）
@@ -92,20 +92,24 @@ def _db_path() -> Path:
 
 
 def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(_db_path(), timeout=10)
+    # isolation_level=None：显式 BEGIN/COMMIT 管理事务——默认模式下 DDL 前会
+    # 隐式提交，CREATE TABLE 与 INSERT 会拆成两个事务（崩溃窗口留空表）
+    conn = sqlite3.connect(_db_path(), timeout=10, isolation_level=None)
     conn.row_factory = sqlite3.Row
     return conn
 
 
 def _init_db(conn: sqlite3.Connection) -> None:
-    conn.execute("PRAGMA journal_mode=WAL")
+    """建表（不提交）：调用方把 CREATE + INSERT 包在同一个事务里。
+
+    PRAGMA 须在事务外执行，由调用方在 BEGIN 前设置。
+    """
     conn.execute(
         "CREATE TABLE IF NOT EXISTS users("
         "username TEXT PRIMARY KEY, password_hash TEXT NOT NULL, role TEXT NOT NULL, "
         "active INTEGER NOT NULL, org TEXT NOT NULL, personal TEXT NOT NULL, "
         "created_at REAL NOT NULL, updated_at REAL NOT NULL)"
     )
-    conn.commit()
 
 
 def _row_to_user(row: sqlite3.Row) -> dict:
@@ -134,18 +138,53 @@ _UPDATE_USER = (
 )
 
 
+def _corrupt_error() -> RuntimeError:
+    return RuntimeError(
+        f"platform.db 损坏（{_db_path()}）：拒绝静默重建以免造出默认密码 admin，请人工修复"
+    )
+
+
 def _open_checked() -> sqlite3.Connection:
     """开 DB；缺失 → 先 bootstrap；损坏 → RuntimeError（绝不删/重建）。"""
     if not _db_path().exists():
         bootstrap()
+    conn = None
     try:
         conn = _connect()
         conn.execute("SELECT count(*) FROM users").fetchone()  # 完整性探测
         return conn
     except sqlite3.DatabaseError:
-        raise RuntimeError(
-            f"platform.db 损坏（{_db_path()}）：拒绝静默重建以免造出默认密码 admin，请人工修复"
-        ) from None
+        if conn is not None:
+            conn.close()
+        raise _corrupt_error() from None
+
+
+@contextmanager
+def _checked_conn():
+    """开 DB 并把**查询中途**的 DatabaseError 也翻译成 RuntimeError（契约）。"""
+    conn = _open_checked()
+    try:
+        yield conn
+    except sqlite3.DatabaseError:
+        raise _corrupt_error() from None
+    finally:
+        conn.close()
+
+
+def _db_is_fresh() -> bool:
+    """DB 缺失 / 无 users 表 / 空表 → 视为全新（spec）；损坏 → RuntimeError。"""
+    if not _db_path().exists():
+        return True
+    try:
+        with closing(_connect()) as conn:
+            has = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"
+            ).fetchone()
+            if has is None:
+                return True
+            return conn.execute("SELECT count(*) FROM users").fetchone()[0] == 0
+    except sqlite3.DatabaseError:
+        raise _corrupt_error() from None
 
 
 def _load_legacy_users() -> list[dict] | None:
@@ -166,15 +205,30 @@ def _load_legacy_users() -> list[dict] | None:
     if not isinstance(data, dict) or not isinstance(data.get("users"), list):
         raise RuntimeError(f"旧 users.json 形状非法（{legacy}）：拒绝静默跳过迁移，请人工修复")
     out = []
+    seen: set[str] = set()
     for u in data["users"]:
         if not isinstance(u, dict) or not USERNAME_RE.match(u.get("username") or ""):
             raise RuntimeError(f"旧 users.json 含非法用户名记录：{u!r}")
+        if u["username"] in seen:
+            raise RuntimeError(f"旧 users.json 用户名重复：{u['username']}")
+        seen.add(u["username"])
+        ph = u.get("password_hash")
+        if not isinstance(ph, str) or not ph:
+            raise RuntimeError(f"旧 users.json 记录缺 password_hash：{u['username']}")
+        if u.get("role", "user") not in ROLES:
+            raise RuntimeError(f"旧 users.json 记录 role 非法：{u['username']}")
+        for tk in ("created_at", "updated_at"):
+            if not isinstance(u.get(tk, 0), (int, float)):
+                raise RuntimeError(f"旧 users.json 记录 {tk} 非数值：{u['username']}")
         out.append(u)
     return out
 
 
 def _migrate_legacy_users(conn: sqlite3.Connection, records: list[dict]) -> int:
-    """把已校验的旧记录原样导入（password_hash 绝不重哈希），成功后旧文件改名留底。"""
+    """把已校验的旧记录原样导入（password_hash 绝不重哈希）。
+
+    不提交不改名：调用方在单事务里 commit 后再改名留底。
+    """
     for u in records:
         conn.execute(_INSERT_USER, (
             u["username"], u["password_hash"], u.get("role", "user"),
@@ -183,45 +237,45 @@ def _migrate_legacy_users(conn: sqlite3.Connection, records: list[dict]) -> int:
             json.dumps(u.get("personal") or {"preferences": ""}, ensure_ascii=False),
             float(u.get("created_at") or 0), float(u.get("updated_at") or 0),
         ))
-    conn.commit()
-    legacy = platform_dir() / "users.json"
-    os.replace(legacy, legacy.parent / (legacy.name + ".migrated"))
     return len(records)
 
 
 def bootstrap() -> dict:
-    """确保 platform.db（全新则迁移旧数据或建 admin）与 secret.key 存在。返回启动信息。"""
+    """确保 platform.db（全新/空表则迁移旧数据或建 admin）与 secret.key 存在。"""
     with _users_lock:
         created = False
-        if not _db_path().exists():
+        if _db_is_fresh():
             records = _load_legacy_users()  # 损坏在任何落盘之前抛出
-            if records:
-                with closing(_connect()) as conn:
-                    _init_db(conn)
+            # 先构造完整 admin 记录（校验失败在任何 DB IO 之前抛出），不留半截 DB
+            admin = None if records else _build_user(
+                "admin", os.getenv("ADMIN_INITIAL_PASSWORD", "admin123"), role="admin")
+            with closing(_connect()) as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=FULL")  # 凭据库：收窄掉电丢提交窗口
+                # CREATE TABLE + INSERT 同一事务：崩溃要么全有要么全无，不留空表
+                conn.execute("BEGIN IMMEDIATE")
+                _init_db(conn)
+                if records:
                     _migrate_legacy_users(conn, records)
-            else:
-                # 先构造完整 admin 记录（校验失败在任何落盘之前抛出），再建库单条 INSERT——
-                # 失败不留半截 DB，避免下次启动以为已 bootstrap 而永久锁死
-                admin = _build_user("admin", os.getenv("ADMIN_INITIAL_PASSWORD", "admin123"), role="admin")
-                with closing(_connect()) as conn:
-                    _init_db(conn)
+                else:
                     conn.execute(_INSERT_USER, _user_values(admin))
-                    conn.commit()
                     created = True
-                if records is not None:  # 空旧文件：建 admin 后同样改名留底
-                    legacy = platform_dir() / "users.json"
+                conn.commit()
+            if records is not None:
+                legacy = platform_dir() / "users.json"
+                if legacy.exists():
                     os.replace(legacy, legacy.parent / (legacy.name + ".migrated"))
     cookie_secret()
     return {"admin_created": created}
 
 
 def list_users() -> list[dict]:
-    with _users_lock, closing(_open_checked()) as conn:
+    with _users_lock, _checked_conn() as conn:
         return [_row_to_user(r) for r in conn.execute("SELECT * FROM users ORDER BY created_at")]
 
 
 def get_user(username: str) -> dict | None:
-    with _users_lock, closing(_open_checked()) as conn:
+    with _users_lock, _checked_conn() as conn:
         row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
         return _row_to_user(row) if row else None
 
@@ -264,8 +318,9 @@ def _build_user(username: str, password: str, *, role: str = "user", org: dict |
 
 def create_user(username: str, password: str, *, role: str = "user", org: dict | None = None) -> dict:
     user = _build_user(username, password, role=role, org=org)
-    with _users_lock, closing(_open_checked()) as conn:
+    with _users_lock, _checked_conn() as conn:
         try:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(_INSERT_USER, _user_values(user))
             conn.commit()
         except sqlite3.IntegrityError:
@@ -285,7 +340,8 @@ def authenticate(username: str, password: str) -> dict | None:
 
 def _mutate_user(username: str, fn) -> dict:
     """加锁读-改-写单个用户；fn(user) 原地修改。所有写动词共用。"""
-    with _users_lock, closing(_open_checked()) as conn:
+    with _users_lock, _checked_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
         if row is None:
             raise UserNotFound(username)

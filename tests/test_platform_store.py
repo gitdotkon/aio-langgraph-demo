@@ -201,5 +201,71 @@ except RuntimeError:
 check("旧文件损坏 bootstrap 报错", ok)
 check("不静默建默认 admin（DB 根本没建）", not (Path(bad) / "platform.db").exists())
 
+# --------------------------------------------- 空表/半截 DB 恢复（终审 C1）
+case("空表 DB 恢复")
+import sqlite3 as _sqlite3  # noqa: E402
+
+half = tempfile.mkdtemp(prefix="platform-half-")
+os.environ["PLATFORM_DIR"] = half
+os.environ["ADMIN_INITIAL_PASSWORD"] = "recover2-pass"
+# 模拟 _init_db 提交后、INSERT 前崩溃的残留：有表无用户
+_c = _sqlite3.connect(str(Path(half) / "platform.db"))
+_c.execute("CREATE TABLE users(username TEXT PRIMARY KEY, password_hash TEXT NOT NULL, "
+           "role TEXT NOT NULL, active INTEGER NOT NULL, org TEXT NOT NULL, personal TEXT NOT NULL, "
+           "created_at REAL NOT NULL, updated_at REAL NOT NULL)")
+_c.commit()
+_c.close()
+check("空表 bootstrap 重建 admin", ps.bootstrap()["admin_created"] is True)
+check("恢复后 admin 可用", ps.authenticate("admin", "recover2-pass") is not None)
+
+case("畸形迁移源记录（终审 I1）")
+
+
+def _legacy_rec(**over):
+    rec = {"username": "admin", "password_hash": ps.hash_password("legacy-pw"), "role": "admin",
+           "active": True, "org": {"display_name": "", "title": "", "department": "", "permissions": []},
+           "personal": {"preferences": ""}, "created_at": 1.0, "updated_at": 1.0}
+    rec.update(over)
+    return rec
+
+
+for label, records in [
+    ("缺 password_hash", [{k: v for k, v in _legacy_rec().items() if k != "password_hash"}]),
+    ("时间戳非数值", [_legacy_rec(created_at="not-a-number")]),
+    ("重复用户名", [_legacy_rec(), _legacy_rec()]),
+    ("非法 role", [_legacy_rec(role="superuser")]),
+]:
+    d = tempfile.mkdtemp(prefix="platform-badrec-")
+    os.environ["PLATFORM_DIR"] = d
+    (Path(d) / "users.json").write_text(json.dumps({"version": 1, "users": records}, ensure_ascii=False), encoding="utf-8")
+    try:
+        ps.bootstrap()
+        ok = False
+    except RuntimeError:
+        ok = True
+    check(f"{label} → RuntimeError", ok)
+    check(f"{label} 不留半截 DB", not (Path(d) / "platform.db").exists())
+
+# --------------------------------------------- 查询中途损坏也须 RuntimeError（终审 I2）
+case("查询中途损坏 fail-closed")
+ovf = tempfile.mkdtemp(prefix="platform-ovf-")
+os.environ["PLATFORM_DIR"] = ovf
+os.environ["ADMIN_INITIAL_PASSWORD"] = "ovf-pass"
+ps.bootstrap()
+ps.create_user("biguser", "big-pw")
+ps.set_personal("biguser", "x" * 200_000)  # 撑出 overflow 页
+dbp = Path(ovf) / "platform.db"
+raw = bytearray(dbp.read_bytes())
+idx = raw.find(b"x" * 100)
+check("找到 overflow 数据区", idx > 0)
+raw[idx + 50] ^= 0xFF  # 破坏 overflow 页（count(*) 探测读不到这里）
+dbp.write_bytes(raw)
+try:
+    ps.get_user("biguser")
+    ok = False
+except RuntimeError:
+    ok = True
+check("查询中途损坏抛 RuntimeError 而非 sqlite3 异常", ok)
+
 print("\n" + ("全部通过" if not FAILURES else f"{len(FAILURES)} 条失败: {FAILURES}"))
 sys.exit(1 if FAILURES else 0)
