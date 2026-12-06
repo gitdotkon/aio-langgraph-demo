@@ -148,19 +148,69 @@ def _open_checked() -> sqlite3.Connection:
         ) from None
 
 
+def _load_legacy_users() -> list[dict] | None:
+    """读 + 校验旧 users.json；无文件返回 None；损坏 RuntimeError。
+
+    刻意在任何 DB IO 之前调用：sqlite3.connect 会立即建文件，迁移源损坏时
+    不能留下空 DB（否则下次启动以为已初始化，永久锁死）。
+    """
+    legacy = platform_dir() / "users.json"
+    if not legacy.exists():
+        return None
+    try:
+        data = json.loads(legacy.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise RuntimeError(
+            f"旧 users.json 损坏（{legacy}）：拒绝静默跳过迁移并建默认密码 admin，请人工修复"
+        ) from None
+    if not isinstance(data, dict) or not isinstance(data.get("users"), list):
+        raise RuntimeError(f"旧 users.json 形状非法（{legacy}）：拒绝静默跳过迁移，请人工修复")
+    out = []
+    for u in data["users"]:
+        if not isinstance(u, dict) or not USERNAME_RE.match(u.get("username") or ""):
+            raise RuntimeError(f"旧 users.json 含非法用户名记录：{u!r}")
+        out.append(u)
+    return out
+
+
+def _migrate_legacy_users(conn: sqlite3.Connection, records: list[dict]) -> int:
+    """把已校验的旧记录原样导入（password_hash 绝不重哈希），成功后旧文件改名留底。"""
+    for u in records:
+        conn.execute(_INSERT_USER, (
+            u["username"], u["password_hash"], u.get("role", "user"),
+            int(bool(u.get("active", True))),
+            json.dumps(u.get("org") or _empty_org(), ensure_ascii=False),
+            json.dumps(u.get("personal") or {"preferences": ""}, ensure_ascii=False),
+            float(u.get("created_at") or 0), float(u.get("updated_at") or 0),
+        ))
+    conn.commit()
+    legacy = platform_dir() / "users.json"
+    os.replace(legacy, legacy.parent / (legacy.name + ".migrated"))
+    return len(records)
+
+
 def bootstrap() -> dict:
-    """确保 platform.db（全新则建 admin）与 secret.key 存在。返回启动信息。"""
+    """确保 platform.db（全新则迁移旧数据或建 admin）与 secret.key 存在。返回启动信息。"""
     with _users_lock:
         created = False
         if not _db_path().exists():
-            # 先构造完整 admin 记录（校验失败在任何落盘之前抛出），再建库单条 INSERT——
-            # 失败不留半截 DB，避免下次启动以为已 bootstrap 而永久锁死
-            admin = _build_user("admin", os.getenv("ADMIN_INITIAL_PASSWORD", "admin123"), role="admin")
-            with closing(_connect()) as conn:
-                _init_db(conn)
-                conn.execute(_INSERT_USER, _user_values(admin))
-                conn.commit()
-                created = True
+            records = _load_legacy_users()  # 损坏在任何落盘之前抛出
+            if records:
+                with closing(_connect()) as conn:
+                    _init_db(conn)
+                    _migrate_legacy_users(conn, records)
+            else:
+                # 先构造完整 admin 记录（校验失败在任何落盘之前抛出），再建库单条 INSERT——
+                # 失败不留半截 DB，避免下次启动以为已 bootstrap 而永久锁死
+                admin = _build_user("admin", os.getenv("ADMIN_INITIAL_PASSWORD", "admin123"), role="admin")
+                with closing(_connect()) as conn:
+                    _init_db(conn)
+                    conn.execute(_INSERT_USER, _user_values(admin))
+                    conn.commit()
+                    created = True
+                if records is not None:  # 空旧文件：建 admin 后同样改名留底
+                    legacy = platform_dir() / "users.json"
+                    os.replace(legacy, legacy.parent / (legacy.name + ".migrated"))
     cookie_secret()
     return {"admin_created": created}
 

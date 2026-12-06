@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -162,6 +163,43 @@ check("首次建 admin", ps.bootstrap()["admin_created"] is True)
 check("二次不重建", ps.bootstrap()["admin_created"] is False)
 check("admin 仍在且可认证", ps.authenticate("admin", "idem-pass") is not None)
 check("用户数不翻倍", len(ps.list_users()) == 1)
+
+# ------------------------------------------------------- 旧 users.json 自动迁移
+case("旧 users.json 自动迁移")
+mig = tempfile.mkdtemp(prefix="platform-mig-")
+os.environ["PLATFORM_DIR"] = mig
+legacy = {"version": 1, "users": [
+    {"username": "admin", "password_hash": ps.hash_password("old-admin-pw"), "role": "admin",
+     "active": True, "org": {"display_name": "", "title": "", "department": "", "permissions": []},
+     "personal": {"preferences": ""}, "created_at": 1.0, "updated_at": 1.0},
+    {"username": "alice", "password_hash": ps.hash_password("old-alice-pw"), "role": "user",
+     "active": True, "org": {"display_name": "张三", "title": "财务经理", "department": "财务部",
+                             "permissions": ["查看财务报表"]},
+     "personal": {"preferences": "旧偏好"}, "created_at": 1.0, "updated_at": 1.0},
+]}
+(Path(mig) / "users.json").write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+info = ps.bootstrap()
+check("迁移不新建 admin", info["admin_created"] is False)
+check("旧密码原样可认证（无重哈希）", ps.authenticate("admin", "old-admin-pw") is not None)
+check("alice 旧密码可认证", ps.authenticate("alice", "old-alice-pw") is not None)
+check("org/personal 完整迁入", ps.get_user("alice")["org"]["title"] == "财务经理"
+      and ps.get_user("alice")["personal"]["preferences"] == "旧偏好")
+check("旧文件改名留底", (Path(mig) / "users.json.migrated").exists()
+      and not (Path(mig) / "users.json").exists())
+check("二次 bootstrap 不重复迁移", ps.bootstrap()["admin_created"] is False)
+check("用户数不变", len(ps.list_users()) == 2)
+
+case("迁移源损坏不得静默跳过")
+bad = tempfile.mkdtemp(prefix="platform-migbad-")
+os.environ["PLATFORM_DIR"] = bad
+(Path(bad) / "users.json").write_text("{ broken", encoding="utf-8")
+try:
+    ps.bootstrap()
+    ok = False
+except RuntimeError:
+    ok = True
+check("旧文件损坏 bootstrap 报错", ok)
+check("不静默建默认 admin（DB 根本没建）", not (Path(bad) / "platform.db").exists())
 
 print("\n" + ("全部通过" if not FAILURES else f"{len(FAILURES)} 条失败: {FAILURES}"))
 sys.exit(1 if FAILURES else 0)
