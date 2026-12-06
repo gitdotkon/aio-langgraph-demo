@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # 每次起服务都换一个干净临时目录，免得上一轮的假会话糊在标签栏里
 os.environ["SESSIONS_DIR"] = tempfile.mkdtemp(prefix="web-stub-")
+os.environ["PLATFORM_DIR"] = tempfile.mkdtemp(prefix="stub-platform-")
 
 import web_app  # noqa: E402
 from langchain_core.messages import AIMessage, ToolMessage  # noqa: E402
@@ -103,4 +104,5 @@ if __name__ == "__main__":
     port = int(os.environ.get("STUB_PORT", "7861"))
     print(f"[stub] 假 agent 服务起在 http://127.0.0.1:{port} "
           f"（STEP_DELAY={STEP_DELAY}s，会话目录 {web_app.store_sessions_dir()}）")
+    print(f"[stub] 登录：admin / {os.environ.get('ADMIN_INITIAL_PASSWORD', 'admin123')}")
     uvicorn.run(web_app.app, host="127.0.0.1", port=port, log_level="warning")

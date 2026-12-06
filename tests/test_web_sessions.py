@@ -18,8 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 TMP = tempfile.mkdtemp(prefix="web-sessions-")
 os.environ["SESSIONS_DIR"] = TMP
+os.environ["PLATFORM_DIR"] = tempfile.mkdtemp(prefix="web-platform-")
+os.environ["ADMIN_INITIAL_PASSWORD"] = "test-admin-pass"
 
 import web_app  # noqa: E402
+import auth  # noqa: E402
 import session_store as ss  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from langchain_core.messages import AIMessage, ToolMessage  # noqa: E402
@@ -103,6 +106,11 @@ def stream_body(client, url: str) -> str:
 
 
 with TestClient(web_app.app) as client:
+    # ------------------------------------------------------------------ 登录
+    login = client.post("/api/auth/login", json={"username": "admin", "password": "test-admin-pass"})
+    check("admin 登录 200", login.status_code == 200, login.text)
+    check("登录返回无 password_hash", "password_hash" not in login.text)
+
     # ------------------------------------------------------------------ config
     cfg = client.get("/api/config").json()
     check("/api/config 不再发全局 session_id", "session_id" not in cfg, str(list(cfg)))
@@ -225,6 +233,63 @@ with TestClient(web_app.app) as client:
           str(dang_r["runs"][0]["status"]))
     check("interrupted 不阻塞新任务",
           client.post("/api/runs", json={"message": "接着干", "session_id": dang}).status_code == 200)
+
+    # ------------------------------------------------- 认证 / 个人中心 / 管理后台
+    # 未登录全站 401（Review Focus：认证覆盖面）
+    anon = TestClient(web_app.app)  # 独立 client，无 Cookie
+    for url in ["/api/config", "/api/sessions", "/api/runs", "/api/screenshot"]:
+        check(f"未登录 {url} 401", anon.get(url).status_code == 401)
+    check("未登录发 run 401", anon.post("/api/runs", json={"message": "x", "session_id": sid}).status_code == 401)
+    check("错密码 401", anon.post("/api/auth/login", json={"username": "admin", "password": "no"}).status_code == 401)
+    check("不存在用户同一文案", anon.post("/api/auth/login", json={"username": "ghost", "password": "x"}).json()["detail"] == "用户名或密码错误")
+
+    # me / personal / password
+    me = client.get("/api/auth/me").json()
+    check("me 形状", set(me) == {"username", "role", "org", "personal", "company"}, str(list(me)))
+    check("PUT personal 生效", client.put("/api/me/personal", json={"preferences": "简短报告"}).status_code == 200)
+    check("GET personal 读回", client.get("/api/me/personal").json()["preferences"] == "简短报告")
+    check("错旧密码改密 400", client.post("/api/auth/password", json={"old_password": "no", "new_password": "x"}).status_code == 400)
+    check("改密 200", client.post("/api/auth/password", json={"old_password": "test-admin-pass", "new_password": "admin-new-pass"}).status_code == 200)
+    check("新密码可登录", anon.post("/api/auth/login", json={"username": "admin", "password": "admin-new-pass"}).status_code == 200)
+    check("改密不吊销旧令牌（spec 明示取舍）", client.get("/api/auth/me").status_code == 200)
+
+    # admin 用户管理
+    r = client.post("/api/admin/users", json={"username": "alice", "password": "alice-pass",
+        "org": {"display_name": "张三", "title": "财务经理", "department": "财务部", "permissions": ["查看财务报表"]}})
+    check("建用户 200", r.status_code == 200, r.text)
+    check("重复建用户 400", client.post("/api/admin/users", json={"username": "alice", "password": "x"}).status_code == 400)
+    check("非法用户名 400", client.post("/api/admin/users", json={"username": "BAD!", "password": "x"}).status_code == 400)
+    users = client.get("/api/admin/users").json()["users"]
+    check("用户列表剥 password_hash", all("password_hash" not in u for u in users))
+    check("PATCH org 生效", client.patch("/api/admin/users/alice", json={"org": {"title": "财务总监"}}).json()["user"]["org"]["title"] == "财务总监")
+    check("PATCH 停用生效", client.patch("/api/admin/users/alice", json={"active": False}).json()["user"]["active"] is False)
+    check("停用用户登录 401", anon.post("/api/auth/login", json={"username": "alice", "password": "alice-pass"}).status_code == 401)
+    client.patch("/api/admin/users/alice", json={"active": True, "password": "alice-new"})
+    check("重置密码后可登录", anon.post("/api/auth/login", json={"username": "alice", "password": "alice-new"}).status_code == 200)
+    check("PATCH 未知用户 404", client.patch("/api/admin/users/ghost", json={"active": True}).status_code == 404)
+    check("PATCH 塞 personal 被忽略（admin 禁改）",
+          client.patch("/api/admin/users/alice", json={"personal": {"preferences": "黑客注入"}}).json()["user"]["personal"]["preferences"] != "黑客注入")
+
+    # 非 admin 越权（Review Focus 4）
+    alice = TestClient(web_app.app)
+    alice.post("/api/auth/login", json={"username": "alice", "password": "alice-new"})
+    check("非 admin 列用户 403", alice.get("/api/admin/users").status_code == 403)
+    check("非 admin 建用户 403", alice.post("/api/admin/users", json={"username": "bob2", "password": "x"}).status_code == 403)
+    check("非 admin 改公司 403", alice.put("/api/admin/company", json={"name": "x"}).status_code == 403)
+    check("非 admin 读公司属性 403", alice.get("/api/admin/company").status_code == 403)
+    check("用户可写自己的 personal", alice.put("/api/me/personal", json={"preferences": "我的偏好"}).status_code == 200)
+
+    # company
+    check("PUT company 生效", client.put("/api/admin/company", json={"name": "示例科技有限公司", "industry": "软件/互联网"}).json()["company"]["name"] == "示例科技有限公司")
+    check("me 带 company", client.get("/api/auth/me").json()["company"]["name"] == "示例科技有限公司")
+
+    # 登出与重启不掉线
+    cookie_val = client.cookies.get(auth.COOKIE_NAME)
+    check("登出 200", client.post("/api/auth/logout").status_code == 200)
+    check("登出后 401", client.get("/api/auth/me").status_code == 401)
+    client.cookies.set(auth.COOKIE_NAME, cookie_val)
+    check("令牌重启后仍有效（secret 持久化）", client.get("/api/auth/me").status_code == 200)
+    client.post("/api/auth/login", json={"username": "admin", "password": "admin-new-pass"})  # 恢复登录态
 
 print("\n" + ("全部通过" if not FAILURES else f"{len(FAILURES)} 条失败: {FAILURES}"))
 sys.exit(1 if FAILURES else 0)

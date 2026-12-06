@@ -22,11 +22,15 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 load_dotenv()
+
+import auth  # noqa: E402
+import platform_store  # noqa: E402
+from auth import current_user, require_admin  # noqa: E402
 
 from agent_core import (  # noqa: E402
     SANDBOX_WORKING_DIR,
@@ -78,6 +82,11 @@ async def lifespan(app: FastAPI):
     # session is created per chat run (see /api/chat) to avoid idle timeouts.
     app.state.client = create_client()
     app.state.sandbox_url = sandbox_url()
+    # 平台层：确保 admin 账号与 Cookie secret 存在（首次启动建 admin 并醒目警告）
+    pinfo = await asyncio.to_thread(platform_store.bootstrap)
+    if pinfo["admin_created"]:
+        print("[platform] ⚠️⚠️ 已创建初始管理员 admin（密码取 ADMIN_INITIAL_PASSWORD，默认 admin123）"
+              "——请立即登录并修改密码！")
     # 会话不再全局唯一，也不靠内存检查点：每个会话一个 JSONL 文件是真源
     # （见 session_store.py），服务重启后历史仍在。
     await asyncio.to_thread(store_sessions_dir)
@@ -114,6 +123,48 @@ class SessionPatch(BaseModel):
 
 class OpenRequest(BaseModel):
     path: str
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class PasswordChange(BaseModel):
+    old_password: str
+    new_password: str
+
+
+class PersonalUpdate(BaseModel):
+    preferences: str
+
+
+class UserCreate(BaseModel):
+    username: str
+    password: str
+    role: str = "user"
+    org: dict | None = None
+
+
+class UserPatch(BaseModel):
+    # 刻意不含 personal：管理员禁改用户个人偏好（spec 反目标：所有权混淆）
+    org: dict | None = None
+    role: str | None = None
+    active: bool | None = None
+    password: str | None = None
+
+
+class CompanyUpdate(BaseModel):
+    name: str | None = None
+    industry: str | None = None
+    glossary: str | None = None
+    policies: str | None = None
+    extra: str | None = None
+
+
+def _public_user(u: dict) -> dict:
+    """返回给前端的用户信息一律剥 password_hash。"""
+    return {k: v for k, v in u.items() if k != "password_hash"}
 
 
 class _Run:
@@ -339,8 +390,119 @@ async def _execute_run(run: _Run):
         _prune_runs()
 
 
+# ---------------------------------------------------------------- 认证与个人中心
+
+@app.post("/api/auth/login")
+async def login(req: LoginRequest):
+    user = await asyncio.to_thread(platform_store.authenticate, req.username, req.password)
+    if user is None:
+        # 不存在/停用/错密码同一文案，防用户名枚举
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+    resp = JSONResponse({"user": _public_user(user)})
+    auth.set_login_cookie(resp, user["username"])
+    return resp
+
+
+@app.post("/api/auth/logout")
+async def logout():
+    # 不挂认证：过期令牌也能登出（清 Cookie 无副作用）
+    resp = JSONResponse({"ok": True})
+    auth.clear_login_cookie(resp)
+    return resp
+
+
+@app.get("/api/auth/me")
+async def auth_me(user: dict = Depends(current_user)):
+    company = await asyncio.to_thread(platform_store.get_company)
+    return {
+        "username": user["username"],
+        "role": user["role"],
+        "org": user.get("org") or {},
+        "personal": user.get("personal") or {},
+        "company": company,
+    }
+
+
+@app.post("/api/auth/password")
+async def change_password(req: PasswordChange, user: dict = Depends(current_user)):
+    ok = await asyncio.to_thread(platform_store.authenticate, user["username"], req.old_password)
+    if ok is None:
+        raise HTTPException(status_code=400, detail="旧密码错误")
+    try:
+        await asyncio.to_thread(platform_store.set_password, user["username"], req.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # 已知取舍（spec 明示）：改密不吊销旧令牌，到期前仍有效
+    return {"ok": True}
+
+
+@app.get("/api/me/personal")
+async def get_personal(user: dict = Depends(current_user)):
+    return {"preferences": (user.get("personal") or {}).get("preferences", "")}
+
+
+@app.put("/api/me/personal")
+async def put_personal(req: PersonalUpdate, user: dict = Depends(current_user)):
+    u = await asyncio.to_thread(platform_store.set_personal, user["username"], req.preferences)
+    return {"personal": u["personal"]}
+
+
+# ------------------------------------------------------------------ 管理后台
+
+@app.get("/api/admin/users")
+async def admin_list_users(user: dict = Depends(require_admin)):
+    users = await asyncio.to_thread(platform_store.list_users)
+    return {"users": [_public_user(u) for u in users]}
+
+
+@app.post("/api/admin/users")
+async def admin_create_user(req: UserCreate, user: dict = Depends(require_admin)):
+    try:
+        u = await asyncio.to_thread(
+            platform_store.create_user, req.username, req.password, role=req.role, org=req.org
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"user": _public_user(u)}
+
+
+@app.patch("/api/admin/users/{username}")
+async def admin_patch_user(username: str, req: UserPatch, user: dict = Depends(require_admin)):
+    try:
+        if req.org is not None:
+            await asyncio.to_thread(platform_store.set_org, username, **req.org)
+        if req.role is not None:
+            await asyncio.to_thread(platform_store.set_role, username, req.role)
+        if req.active is not None:
+            await asyncio.to_thread(platform_store.set_active, username, req.active)
+        if req.password is not None:
+            await asyncio.to_thread(platform_store.set_password, username, req.password)
+        u = await asyncio.to_thread(platform_store.get_user, username)
+    except platform_store.UserNotFound:
+        raise HTTPException(status_code=404, detail="用户不存在") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if u is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return {"user": _public_user(u)}
+
+
+@app.get("/api/admin/company")
+async def admin_get_company(user: dict = Depends(require_admin)):
+    return await asyncio.to_thread(platform_store.get_company)
+
+
+@app.put("/api/admin/company")
+async def admin_put_company(req: CompanyUpdate, user: dict = Depends(require_admin)):
+    fields = {k: v for k, v in req.model_dump().items() if v is not None}
+    company = await asyncio.to_thread(platform_store.set_company, **fields)
+    return {"company": company}
+
+
+# ------------------------------------------------------------------ 运行配置
+
 @app.get("/api/config")
-async def get_config():
+async def get_config(user: dict = Depends(current_user)):
     reachable = sandbox_reachable()
     mode = "sandbox" if reachable else "local"
     wd = _working_dir()
@@ -359,7 +521,7 @@ async def get_config():
 
 
 @app.get("/api/sessions")
-async def list_sessions_api(include_closed: bool = False):
+async def list_sessions_api(include_closed: bool = False, user: dict = Depends(current_user)):
     """会话列表（按 order）；附 running_run，供标签栏画运行中小圆点。"""
     sessions = await asyncio.to_thread(store_list, include_closed)
     for s in sessions:
@@ -370,7 +532,7 @@ async def list_sessions_api(include_closed: bool = False):
 
 
 @app.post("/api/sessions")
-async def create_session_api(req: SessionCreate):
+async def create_session_api(req: SessionCreate, user: dict = Depends(current_user)):
     """开新会话（取代旧的 /api/session/new）：只写元数据，不落任务。"""
     meta = await asyncio.to_thread(store_create, req.title, plan_mode=req.plan_mode)
     _activate(meta["id"], meta["last_plan_mode"])
@@ -378,7 +540,7 @@ async def create_session_api(req: SessionCreate):
 
 
 @app.get("/api/sessions/{sid}")
-async def get_session_api(sid: str):
+async def get_session_api(sid: str, user: dict = Depends(current_user)):
     """一个会话的全部历史：元数据 + 按 run 分组的事件，供前端重建聊天区。"""
     meta = await _require_session(sid)
     data = await asyncio.to_thread(store_read, sid)
@@ -403,7 +565,7 @@ async def get_session_api(sid: str):
 
 
 @app.patch("/api/sessions/{sid}")
-async def patch_session_api(sid: str, req: SessionPatch):
+async def patch_session_api(sid: str, req: SessionPatch, user: dict = Depends(current_user)):
     await _require_session(sid)
     fields: dict = {}
     if req.title is not None:
@@ -426,7 +588,7 @@ async def patch_session_api(sid: str, req: SessionPatch):
 
 
 @app.delete("/api/sessions/{sid}")
-async def delete_session_api(sid: str):
+async def delete_session_api(sid: str, user: dict = Depends(current_user)):
     """真删：抹掉会话文件与 index 项。产物目录不动（容器 --rm 会自己消失）。"""
     await _require_session(sid)
     sess = SESSIONS.get(sid)
@@ -440,7 +602,7 @@ async def delete_session_api(sid: str):
 
 
 @app.post("/api/runs")
-async def start_run(req: ChatRequest):
+async def start_run(req: ChatRequest, user: dict = Depends(current_user)):
     """Start an agent run in the background and return its id immediately."""
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="Empty message")
@@ -480,7 +642,7 @@ async def _stream_run(run_id: str, skip: int = 0):
 
 
 @app.get("/api/runs/{run_id}/stream")
-async def stream_run(run_id: str, skip: int = 0):
+async def stream_run(run_id: str, skip: int = 0, user: dict = Depends(current_user)):
     """Attach to a run: replay buffered events, then follow live. GET so the
     browser can use EventSource; disconnecting here does NOT stop the run."""
     if run_id not in RUNS:
@@ -493,7 +655,7 @@ async def stream_run(run_id: str, skip: int = 0):
 
 
 @app.post("/api/runs/{run_id}/stop")
-async def stop_run(run_id: str):
+async def stop_run(run_id: str, user: dict = Depends(current_user)):
     """Interrupt (cancel) a running agent task."""
     run = RUNS.get(run_id)
     if run is None:
@@ -505,7 +667,7 @@ async def stop_run(run_id: str):
 
 
 @app.get("/api/runs")
-async def list_runs(session_id: str | None = None):
+async def list_runs(session_id: str | None = None, user: dict = Depends(current_user)):
     """内存里最近的 run（可按会话过滤，前端切标签时用它接回后台任务）。"""
     runs = [
         {
@@ -523,7 +685,7 @@ async def list_runs(session_id: str | None = None):
 
 
 @app.get("/api/screenshot")
-async def screenshot():
+async def screenshot(user: dict = Depends(current_user)):
     """Return the current AIO Sandbox browser/desktop screen as a PNG."""
     if not sandbox_reachable():
         raise HTTPException(status_code=503, detail="本地模式：无沙箱浏览器画面，截图不可用")
@@ -542,7 +704,7 @@ async def screenshot():
 
 
 @app.get("/api/files")
-async def list_files(path: str | None = None, session_id: str | None = None):
+async def list_files(path: str | None = None, session_id: str | None = None, user: dict = Depends(current_user)):
     """List a working directory: sandbox file API, or local scandir when degraded.
 
     不传 path 时默认列该会话的子目录（产物按会话拆，不传 session_id 就退回根目录）。
@@ -615,7 +777,7 @@ async def list_files(path: str | None = None, session_id: str | None = None):
 
 
 @app.get("/api/file")
-async def read_file(path: str):
+async def read_file(path: str, user: dict = Depends(current_user)):
     """Read a file's text content: sandbox file API, or local disk when degraded."""
     if not sandbox_reachable():
         root = local_workspace()
@@ -644,7 +806,7 @@ async def read_file(path: str):
 
 
 @app.post("/api/open")
-async def open_in_sandbox(req: OpenRequest):
+async def open_in_sandbox(req: OpenRequest, user: dict = Depends(current_user)):
     """Open a file for preview.
 
     sandbox 模式：用沙箱自己的 Chrome 在桌面（DISPLAY :99）打开，结果体现在
