@@ -701,6 +701,15 @@
   .c-modal__section h3 { margin: 0 0 8px; font-size: 13px; color: var(--c-fg-muted); font-weight: 600; }
   .c-modal__section .c-field { margin-bottom: 8px; }
   .c-modal__row { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
+  .c-modal__subhead { margin: 16px 0 8px; font-size: 13px; color: var(--c-fg-muted); font-weight: 600; }
+  .c-tablewrap { overflow-x: auto; }
+  .c-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .c-table th, .c-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--c-border); white-space: nowrap; }
+  .c-table th { color: var(--c-fg-muted); font-weight: 600; }
+  .c-table .c-btn { height: 24px; padding: 2px 9px; font-size: 11px; margin-right: 4px; }
+  .c-formgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin-bottom: 8px; }
+  @media (max-width: 640px) { .c-formgrid { grid-template-columns: 1fr; } }
+  .c-useredit { border: 1px solid var(--c-border); border-radius: var(--c-radius-sm); padding: 12px; margin-top: 10px; background: var(--c-surface); }
   .c-modal__note { font-size: 12px; color: var(--c-fg-muted); }
   .c-modal__ok { font-size: 12px; color: var(--c-ok); }
   .c-modal__err { font-size: 12px; color: var(--c-error); }
@@ -875,6 +884,53 @@
       <div class="c-modal__row">
         <button class="c-btn" id="pwSave" type="button">修改密码</button>
         <span id="pwMsg" hidden></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 管理后台（仅 admin）：公司属性 + 用户/组织身份管理。刻意没有编辑 personal 的入口 -->
+<div class="c-modal" id="adminModal" hidden>
+  <div class="c-modal__card">
+    <div class="c-modal__head">
+      <h2 class="c-modal__title">🛠 管理后台</h2>
+      <button class="c-btn c-btn--ghost" id="adminClose" type="button">✕ 关闭</button>
+    </div>
+    <div class="c-modal__section">
+      <h3>公司属性 <span class="c-modal__note">（全员共享，注入所有智能体）</span></h3>
+      <label class="c-field"><span>公司名称</span><input id="coName"></label>
+      <label class="c-field"><span>行业</span><input id="coIndustry"></label>
+      <label class="c-field"><span>内部术语</span><textarea id="coGlossary" rows="2" placeholder="黑话 → 解释"></textarea></label>
+      <label class="c-field"><span>规章制度</span><textarea id="coPolicies" rows="2"></textarea></label>
+      <label class="c-field"><span>其他</span><textarea id="coExtra" rows="2"></textarea></label>
+      <div class="c-modal__row">
+        <button class="c-btn" id="coSave" type="button">保存公司属性</button>
+        <span id="coMsg" hidden></span>
+      </div>
+    </div>
+    <div class="c-modal__section">
+      <h3>用户管理 <span class="c-modal__note">（组织身份由管理员维护；个人偏好归用户自己）</span></h3>
+      <div class="c-tablewrap">
+        <table class="c-table" id="usersTable">
+          <thead><tr><th>用户名</th><th>姓名</th><th>职位</th><th>部门</th><th>角色</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="c-modal__row"><span id="userMsg" hidden></span></div>
+      <div id="userEditBox" hidden></div>
+      <h3 class="c-modal__subhead">新建用户</h3>
+      <div class="c-formgrid">
+        <label class="c-field"><span>用户名（小写字母/数字/_-，3~32 位）</span><input id="nuUser" autocapitalize="off" spellcheck="false"></label>
+        <label class="c-field"><span>初始密码</span><input id="nuPass" type="password" autocomplete="new-password"></label>
+        <label class="c-field"><span>角色</span><select id="nuRole"><option value="user">user</option><option value="admin">admin</option></select></label>
+        <label class="c-field"><span>姓名</span><input id="nuName"></label>
+        <label class="c-field"><span>职位</span><input id="nuTitle"></label>
+        <label class="c-field"><span>部门</span><input id="nuDept"></label>
+      </div>
+      <label class="c-field"><span>权限清单（逗号分隔）</span><input id="nuPerms" placeholder="查看财务报表,发起报销"></label>
+      <div class="c-modal__row">
+        <button class="c-btn" id="nuCreate" type="button">创建用户</button>
+        <span id="nuMsg" hidden></span>
       </div>
     </div>
   </div>
@@ -2247,8 +2303,136 @@
       document.getElementById("pwNew2").value = "";
     } catch (e) { show(String(e), false); }
   });
-  // 管理后台的弹窗接线在下一任务补上（先占位关菜单）
-  document.getElementById("menuAdmin").addEventListener("click", () => { userMenu.hidden = true; });
+  // ---- 管理后台（仅 admin；菜单项对非 admin 隐藏） ----
+  const adminModal = document.getElementById("adminModal");
+  const splitPerms = s => (s || "").split(/[,，、]/).map(x => x.trim()).filter(Boolean);
+  function adminMsg(id, text, ok) {
+    const m = document.getElementById(id);
+    m.textContent = text; m.className = ok ? "c-modal__ok" : "c-modal__err"; m.hidden = false;
+  }
+  async function loadUsers() {
+    const r = await apiFetch("/api/admin/users");
+    if (!r.ok) return;
+    const users = (await r.json()).users || [];
+    const tbody = document.querySelector("#usersTable tbody");
+    tbody.innerHTML = "";
+    users.forEach(u => {
+      const org = u.org || {};
+      const tr = el("tr");
+      [u.username, org.display_name || "—", org.title || "—", org.department || "—",
+       u.role === "admin" ? "管理员" : "用户", u.active ? "启用" : "停用"].forEach(v => tr.appendChild(el("td", null, v)));
+      const td = el("td");
+      const mk = (label, fn) => {
+        const b = el("button", "c-btn c-btn--ghost", label);
+        b.type = "button"; b.addEventListener("click", fn); td.appendChild(b);
+      };
+      mk("编辑身份", () => editOrg(u));
+      mk("重置密码", async () => {
+        const pw = prompt("为 " + u.username + " 设置新密码：");
+        if (!pw) return;
+        const r = await apiFetch("/api/admin/users/" + encodeURIComponent(u.username), {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: pw }),
+        });
+        adminMsg("userMsg", r.ok ? u.username + " 密码已重置" : "重置失败：HTTP " + r.status, r.ok);
+      });
+      mk(u.active ? "停用" : "启用", async () => {
+        const r = await apiFetch("/api/admin/users/" + encodeURIComponent(u.username), {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ active: !u.active }),
+        });
+        if (r.ok) { document.getElementById("userMsg").hidden = true; loadUsers(); }
+        else adminMsg("userMsg", "操作失败：HTTP " + r.status, false);
+      });
+      tr.appendChild(td); tbody.appendChild(tr);
+    });
+  }
+  function editOrg(u) {
+    const box = document.getElementById("userEditBox");
+    const org = u.org || {};
+    box.innerHTML = "";
+    const card = el("div", "c-useredit");
+    card.appendChild(el("div", "c-modal__note", "编辑组织身份：" + u.username + "（个人偏好不在此处，归用户本人）"));
+    const fields = {};
+    [["display_name", "姓名", org.display_name], ["title", "职位", org.title],
+     ["department", "部门", org.department], ["permissions", "权限清单（逗号分隔）", (org.permissions || []).join("、")]]
+      .forEach(([key, label, val]) => {
+        const lab = el("label", "c-field");
+        lab.appendChild(el("span", null, label));
+        const inp = el("input"); inp.value = val || "";
+        lab.appendChild(inp); card.appendChild(lab); fields[key] = inp;
+      });
+    const row = el("div", "c-modal__row");
+    const save = el("button", "c-btn", "保存身份"); save.type = "button";
+    const cancel = el("button", "c-btn c-btn--ghost", "取消"); cancel.type = "button";
+    save.addEventListener("click", async () => {
+      const r = await apiFetch("/api/admin/users/" + encodeURIComponent(u.username), {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ org: {
+          display_name: fields.display_name.value, title: fields.title.value,
+          department: fields.department.value, permissions: splitPerms(fields.permissions.value),
+        } }),
+      });
+      if (r.ok) { box.hidden = true; document.getElementById("userMsg").hidden = true; loadUsers(); }
+      else adminMsg("userMsg", "保存失败：HTTP " + r.status, false);
+    });
+    cancel.addEventListener("click", () => { box.hidden = true; });
+    row.appendChild(save); row.appendChild(cancel); card.appendChild(row);
+    box.appendChild(card); box.hidden = false;
+  }
+  function openAdmin() {
+    adminModal.hidden = false;
+    ["coMsg", "nuMsg", "userMsg"].forEach(id => { document.getElementById(id).hidden = true; });
+    document.getElementById("userEditBox").hidden = true;
+    apiFetch("/api/admin/company").then(r => r.json()).then(c => {
+      document.getElementById("coName").value = c.name || "";
+      document.getElementById("coIndustry").value = c.industry || "";
+      document.getElementById("coGlossary").value = c.glossary || "";
+      document.getElementById("coPolicies").value = c.policies || "";
+      document.getElementById("coExtra").value = c.extra || "";
+    }).catch(() => {});
+    loadUsers().catch(() => {});
+  }
+  document.getElementById("menuAdmin").addEventListener("click", () => { userMenu.hidden = true; openAdmin(); });
+  document.getElementById("adminClose").addEventListener("click", () => { adminModal.hidden = true; });
+  adminModal.addEventListener("click", e => { if (e.target === adminModal) adminModal.hidden = true; });
+  document.getElementById("coSave").addEventListener("click", async () => {
+    const r = await apiFetch("/api/admin/company", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: document.getElementById("coName").value,
+        industry: document.getElementById("coIndustry").value,
+        glossary: document.getElementById("coGlossary").value,
+        policies: document.getElementById("coPolicies").value,
+        extra: document.getElementById("coExtra").value,
+      }),
+    });
+    adminMsg("coMsg", r.ok ? "已保存（下一次任务即注入）" : "保存失败：HTTP " + r.status, r.ok);
+  });
+  document.getElementById("nuCreate").addEventListener("click", async () => {
+    const r = await apiFetch("/api/admin/users", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: document.getElementById("nuUser").value.trim(),
+        password: document.getElementById("nuPass").value,
+        role: document.getElementById("nuRole").value,
+        org: {
+          display_name: document.getElementById("nuName").value,
+          title: document.getElementById("nuTitle").value,
+          department: document.getElementById("nuDept").value,
+          permissions: splitPerms(document.getElementById("nuPerms").value),
+        },
+      }),
+    });
+    if (r.ok) {
+      adminMsg("nuMsg", "已创建", true);
+      ["nuUser", "nuPass", "nuName", "nuTitle", "nuDept", "nuPerms"].forEach(id => { document.getElementById(id).value = ""; });
+      loadUsers();
+    } else {
+      const d = await r.json().catch(() => ({}));
+      adminMsg("nuMsg", d.detail || "创建失败：HTTP " + r.status, false);
+    }
+  });
 
   // ---- 启动探测：已登录直接 boot，未登录弹登录层 ----
   fetch("/api/auth/me").then(r => r.ok ? r.json() : null).then(me => {
