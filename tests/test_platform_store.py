@@ -1,0 +1,135 @@
+"""platform_store 的零依赖自测：`python tests/test_platform_store.py`
+
+所有用例跑在临时目录里（PLATFORM_DIR 指过去），不碰项目 data/。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+os.environ["PLATFORM_DIR"] = tempfile.mkdtemp(prefix="platform-test-")
+os.environ["ADMIN_INITIAL_PASSWORD"] = "init-pass-123"
+
+import platform_store as ps  # noqa: E402
+
+FAILURES: list[str] = []
+
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    print(("  ok   " if cond else "  FAIL ") + name + (f"  <- {detail}" if not cond and detail else ""))
+    if not cond:
+        FAILURES.append(name)
+
+
+def case(title: str) -> None:
+    print(f"\n[{title}]")
+
+
+# ------------------------------------------------------------ bootstrap 与 admin
+case("bootstrap 与 admin")
+info = ps.bootstrap()
+check("首次 bootstrap 创建 admin", info["admin_created"] is True)
+check("admin 初始密码可认证", ps.authenticate("admin", "init-pass-123") is not None)
+check("错密码认证失败", ps.authenticate("admin", "wrong") is None)
+check("重复 bootstrap 不再建", ps.bootstrap()["admin_created"] is False)
+
+# ------------------------------------------------------------------ scrypt 哈希
+case("scrypt 哈希")
+h = ps.hash_password("s3cret")
+check("哈希格式自描述", h.startswith("scrypt$") and h.count("$") == 2, h)
+check("同密码两次哈希不同（随机 salt）", ps.hash_password("s3cret") != h)
+check("哈希校验通过", ps.verify_password_hash("s3cret", h))
+check("错密码校验失败", not ps.verify_password_hash("nope", h))
+check("篡改存储串校验失败", not ps.verify_password_hash("s3cret", "scrypt$00$00"))
+
+# ------------------------------------------------------- 用户 CRUD 与非法输入
+case("用户 CRUD 与非法输入")
+u = ps.create_user("alice", "alice-pass", org={"display_name": "张三", "title": "财务经理",
+                   "department": "财务部", "permissions": ["查看财务报表", "发起报销"]})
+check("org 落进用户", u["org"]["title"] == "财务经理")
+for bad in ["ab", "ABC123", "../x", "a b", "", "用户名"]:
+    try:
+        ps.create_user(bad, "whatever")
+        ok = False
+    except ValueError:
+        ok = True
+    check(f"拒绝非法用户名 {bad!r}", ok)
+try:
+    ps.create_user("alice", "x")
+    ok = False
+except ValueError:
+    ok = True
+check("重复用户名拒绝", ok)
+try:
+    ps.create_user("bob", "")
+    ok = False
+except ValueError:
+    ok = True
+check("空密码拒绝", ok)
+try:
+    ps.create_user("carol", "x", role="superuser")
+    ok = False
+except ValueError:
+    ok = True
+check("非法 role 拒绝", ok)
+check("拒绝后无半截写入", ps.get_user("bob") is None and ps.get_user("carol") is None)
+
+# ---------------------------------------------------------------- 所有权分离动词
+case("所有权分离动词")
+ps.set_personal("alice", "报告写简短点；代码用 Python")
+check("personal 生效", ps.get_user("alice")["personal"]["preferences"] == "报告写简短点；代码用 Python")
+ps.set_org("alice", title="财务总监")
+check("set_org 只动 org", ps.get_user("alice")["org"]["title"] == "财务总监"
+      and ps.get_user("alice")["personal"]["preferences"] == "报告写简短点；代码用 Python")
+ps.set_password("alice", "new-pass")
+check("改密后新密码可认证", ps.authenticate("alice", "new-pass") is not None)
+check("改密后旧密码失效", ps.authenticate("alice", "alice-pass") is None)
+ps.set_active("alice", False)
+check("停用后认证失败", ps.authenticate("alice", "new-pass") is None)
+check("停用不删除（get 仍在）", ps.get_user("alice") is not None)
+ps.set_active("alice", True)
+ps.set_role("alice", "admin")
+check("role 可改", ps.get_user("alice")["role"] == "admin")
+try:
+    ps.set_org("ghost", title="x")
+    ok = False
+except ps.UserNotFound:
+    ok = True
+check("不存在用户报 UserNotFound", ok)
+
+# --------------------------------------------------------------------- company
+case("company")
+check("空公司默认值", ps.get_company().get("name", "") == "")
+ps.set_company(name="示例科技有限公司", industry="软件/互联网", glossary="黑话→解释")
+check("company 读写", ps.get_company()["name"] == "示例科技有限公司")
+check("updated_at 已写", ps.get_company()["updated_at"] > 0)
+
+# --------------------------------------------------------------- secret 持久化
+case("secret 持久化")
+s1 = ps.cookie_secret()
+check("secret 是 bytes 且够长", isinstance(s1, bytes) and len(s1) >= 32)
+check("secret 稳定", ps.cookie_secret() == s1)
+mode = (Path(ps.platform_dir()) / "secret.key").stat().st_mode & 0o777
+check("secret.key 权限 0600", mode == 0o600, oct(mode))
+
+# ------------------------------------------------------------------ 损坏兜底
+case("损坏兜底")
+(Path(ps.platform_dir()) / "company.json").write_text("{ broken", encoding="utf-8")
+check("company 损坏重建为空默认", ps.get_company().get("name", "") == "")
+users_path = Path(ps.platform_dir()) / "users.json"
+users_path.write_text("{ broken", encoding="utf-8")
+try:
+    ps.list_users()
+    ok = False
+except RuntimeError:
+    ok = True
+check("users 损坏必须报错（不能静默重建 admin）", ok)
+check("损坏的 users.json 原样保留", users_path.read_text(encoding="utf-8") == "{ broken")
+
+print("\n" + ("全部通过" if not FAILURES else f"{len(FAILURES)} 条失败: {FAILURES}"))
+sys.exit(1 if FAILURES else 0)
