@@ -699,6 +699,8 @@
   .c-modal__title { margin: 0; font-size: 16px; flex: 1; }
   .c-modal__section { margin-top: 18px; }
   .c-modal__section h3 { margin: 0 0 8px; font-size: 13px; color: var(--c-fg-muted); font-weight: 600; }
+  .c-modal__section .c-field { margin-bottom: 8px; }
+  .c-modal__row { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
   .c-modal__note { font-size: 12px; color: var(--c-fg-muted); }
   .c-modal__ok { font-size: 12px; color: var(--c-ok); }
   .c-modal__err { font-size: 12px; color: var(--c-error); }
@@ -844,6 +846,38 @@
     <div class="c-login__error" id="loginError" hidden></div>
     <button class="c-btn" type="submit">登录</button>
   </form>
+</div>
+
+<!-- 个人中心：组织身份只读 + 个人偏好编辑 + 改密码 -->
+<div class="c-modal" id="personalModal" hidden>
+  <div class="c-modal__card">
+    <div class="c-modal__head">
+      <h2 class="c-modal__title">👤 个人中心</h2>
+      <button class="c-btn c-btn--ghost" id="personalClose" type="button">✕ 关闭</button>
+    </div>
+    <div class="c-modal__section">
+      <h3>组织身份 <span class="c-modal__note">（由管理员维护，只读）</span></h3>
+      <div id="personalOrg" class="c-modal__note">-</div>
+    </div>
+    <div class="c-modal__section">
+      <h3>个人偏好 <span class="c-modal__note">（平台级，对你的所有智能体生效）</span></h3>
+      <label class="c-field"><textarea id="personalPrefs" rows="4" placeholder="例如：报告写简短点；代码用 Python"></textarea></label>
+      <div class="c-modal__row">
+        <button class="c-btn" id="personalSave" type="button">保存偏好</button>
+        <span id="personalMsg" hidden></span>
+      </div>
+    </div>
+    <div class="c-modal__section">
+      <h3>修改密码</h3>
+      <label class="c-field"><span>旧密码</span><input id="pwOld" type="password" autocomplete="current-password"></label>
+      <label class="c-field"><span>新密码</span><input id="pwNew" type="password" autocomplete="new-password"></label>
+      <label class="c-field"><span>确认新密码</span><input id="pwNew2" type="password" autocomplete="new-password"></label>
+      <div class="c-modal__row">
+        <button class="c-btn" id="pwSave" type="button">修改密码</button>
+        <span id="pwMsg" hidden></span>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -2157,8 +2191,63 @@
     try { await fetch("/api/auth/logout", { method: "POST" }); } catch (_) {}
     location.reload();
   });
-  // 个人中心 / 管理后台的弹窗接线在后续任务补上（先占位关菜单）
-  document.getElementById("menuPersonal").addEventListener("click", () => { userMenu.hidden = true; });
+  // ---- 个人中心 ----
+  const personalModal = document.getElementById("personalModal");
+  function openPersonal() {
+    personalModal.hidden = false;
+    document.getElementById("personalMsg").hidden = true;
+    document.getElementById("pwMsg").hidden = true;
+    apiFetch("/api/auth/me").then(r => r.json()).then(me => {
+      ME = me;
+      const org = me.org || {};
+      const box = document.getElementById("personalOrg");
+      box.innerHTML = "";
+      [["姓名", org.display_name], ["职位", org.title], ["部门", org.department],
+       ["权限清单", (org.permissions || []).join("、")]].forEach(([k, v]) => {
+        box.appendChild(el("div", null, k + "：" + (v || "—")));
+      });
+      document.getElementById("personalPrefs").value = (me.personal || {}).preferences || "";
+    }).catch(() => {});
+  }
+  document.getElementById("menuPersonal").addEventListener("click", () => { userMenu.hidden = true; openPersonal(); });
+  document.getElementById("personalClose").addEventListener("click", () => { personalModal.hidden = true; });
+  personalModal.addEventListener("click", e => { if (e.target === personalModal) personalModal.hidden = true; });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") document.querySelectorAll(".c-modal").forEach(m => { m.hidden = true; });
+  });
+  document.getElementById("personalSave").addEventListener("click", async () => {
+    const msg = document.getElementById("personalMsg");
+    const show = (t, ok) => { msg.textContent = t; msg.className = ok ? "c-modal__ok" : "c-modal__err"; msg.hidden = false; };
+    try {
+      const r = await apiFetch("/api/me/personal", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ preferences: document.getElementById("personalPrefs").value }),
+      });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const d = await r.json();
+      if (ME) ME.personal = d.personal;
+      show("已保存", true);
+    } catch (e) { show(String(e), false); }
+  });
+  document.getElementById("pwSave").addEventListener("click", async () => {
+    const msg = document.getElementById("pwMsg");
+    const show = (t, ok) => { msg.textContent = t; msg.className = ok ? "c-modal__ok" : "c-modal__err"; msg.hidden = false; };
+    const old = document.getElementById("pwOld").value;
+    const n1 = document.getElementById("pwNew").value, n2 = document.getElementById("pwNew2").value;
+    if (!n1 || n1 !== n2) { show("新密码不能为空，且两次输入需一致", false); return; }
+    try {
+      const r = await apiFetch("/api/auth/password", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ old_password: old, new_password: n1 }),
+      });
+      if (!r.ok) { const d = await r.json().catch(() => ({})); show(d.detail || "HTTP " + r.status, false); return; }
+      show("密码已修改（当前登录态到期前仍有效）", true);
+      document.getElementById("pwOld").value = "";
+      document.getElementById("pwNew").value = "";
+      document.getElementById("pwNew2").value = "";
+    } catch (e) { show(String(e), false); }
+  });
+  // 管理后台的弹窗接线在下一任务补上（先占位关菜单）
   document.getElementById("menuAdmin").addEventListener("click", () => { userMenu.hidden = true; });
 
   // ---- 启动探测：已登录直接 boot，未登录弹登录层 ----
