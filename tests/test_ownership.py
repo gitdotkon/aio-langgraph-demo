@@ -175,6 +175,30 @@ with TestClient(web_app.app) as admin:
         check("sandbox 他人会话目录 403", bob.get("/api/file", params={"path": f"/home/gem/{sa}/report.md"}).status_code == 403)
         check("sandbox 本人会话 200", alice.get("/api/file", params={"path": f"/home/gem/{sa}/report.md"}).status_code == 200)
         check("sandbox 根散文件全员可读", bob.get("/api/file", params={"path": "/home/gem/shared.md"}).status_code == 200)
+        # C2：前缀内 .. 穿越必须被归一化拦截（Review Focus 3）
+        sb = bob.post("/api/sessions", json={"title": "bob 的会话"}).json()["session"]["id"]
+        check("sandbox 借自己 sid 用 .. 跨读他人产物 403",
+              bob.get("/api/file", params={"path": f"/home/gem/{sb}/../{sa}/report.md"}).status_code == 403)
+        check("sandbox /home/gem/../etc/passwd 400",
+              alice.get("/api/file", params={"path": "/home/gem/../etc/passwd"}).status_code == 400)
+        check("sandbox 归一化后 ./ 散文件仍可读",
+              bob.get("/api/file", params={"path": "/home/gem/./shared.md"}).status_code == 200)
+        check("sandbox open 借 sid .. 穿越 403",
+              bob.post("/api/open", json={"path": f"/home/gem/{sb}/../{sa}/report.md"}).status_code == 403)
+
+        # M3（随 C2 归一化一并修）：带尾斜杠的根列表也要隐藏孤儿目录
+        class _FakeFileAPIWithOrphan(_FakeFileAPI):
+            def list_path(self, path=None, include_size=True):
+                return SimpleNamespace(data=SimpleNamespace(files=[
+                    SimpleNamespace(path=f"/home/gem/{orphan}", is_directory=True, size=None, modified_time=None),
+                    SimpleNamespace(path="/home/gem/shared.md", is_directory=False, size=3, modified_time=None),
+                ]))
+
+        web_app.app.state.client = SimpleNamespace(file=_FakeFileAPIWithOrphan())
+        names_bob_slash = [f["name"] for f in bob.get("/api/files", params={"path": "/home/gem/"}).json()["files"]]
+        check("sandbox 尾斜杠根列表对非 admin 隐藏孤儿目录", orphan not in names_bob_slash, str(names_bob_slash))
+        names_admin_slash = [f["name"] for f in admin.get("/api/files", params={"path": "/home/gem/"}).json()["files"]]
+        check("sandbox 尾斜杠根列表 admin 可见孤儿目录", orphan in names_admin_slash)
         web_app.app.state.client = real_client
         web_app.sandbox_reachable = lambda: False
 

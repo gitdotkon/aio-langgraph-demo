@@ -7,9 +7,9 @@
 * 本地降级模式拒绝明显破坏性命令：rm -rf 指向工作区之外、mkfs 类、
   dd 写 /dev/ 设备。拒绝以工具结果形式告知 Agent「平台策略拦截」。
 
-已知边界：内层后端的继承方法（如 BaseSandbox.grep_raw）内部自调 execute
-不经过代理——v1 只拦直接 execute 调用；黑名单不是沙箱，宁漏勿误杀。
-钩子签名带 user，将来长策略引擎（按权限清单拦工具/数据）不改调用方。
+包装方式是动态子类化（见 wrap_backend）：继承方法（如 grep_raw）内部自调
+self.execute 也会过钩子。黑名单不是沙箱，宁漏勿误杀（复合命令/glob/变量
+展开等不做语义解析）。钩子签名带 user，将来长策略引擎不改调用方。
 """
 
 from __future__ import annotations
@@ -29,15 +29,25 @@ REASON_DD = "本地模式禁止 dd 写入 /dev/ 设备"
 
 
 def _rm_rf_escapes(command: str, working_dir: str) -> bool:
-    """rm 同时带 r 与 f 旗标、且任一目标解析后落在工作区之外 → True。"""
+    """rm 同时带 recursive 与 force 旗标、且任一目标解析后落在工作区之外 → True。"""
     try:
         tokens = shlex.split(command, posix=True)
     except ValueError:
         return False  # 解析失败放行：黑名单不是沙箱，宁漏勿误杀
     if "rm" not in tokens:
         return False
-    flags = "".join(t[1:] for t in tokens if t.startswith("-") and not t.startswith("--"))
-    if "r" not in flags or "f" not in flags:
+    recursive = force = False
+    for t in tokens:
+        if t == "--recursive":
+            recursive = True
+        elif t == "--force":
+            force = True
+        elif t.startswith("-") and not t.startswith("--") and len(t) > 1:
+            if "r" in t[1:] or "R" in t[1:]:
+                recursive = True
+            if "f" in t[1:]:
+                force = True
+    if not recursive or not force:
         return False
     root = os.path.realpath(working_dir or os.getcwd())
     targets = [t for t in tokens if not t.startswith("-") and t != "rm"]
@@ -62,26 +72,37 @@ def check_execute(user: dict | None, command: str, mode: str, *, working_dir: st
     return None
 
 
-class _PolicyBackend:
-    """execute 先过硬钩子的代理；其余属性/方法全透传内层后端。"""
+def wrap_backend(backend, user: dict | None):
+    """给后端实例动态挂一个覆写 execute/aexecute 的子类（保住实例状态与身份）。
 
-    def __init__(self, inner, user: dict | None):
-        self._inner = inner
-        self._user = user
+    不能用外包代理：deepagents 中间件做**类级**内省（type(backend).delete）与
+    名义 isinstance(backend, SandboxBackendProtocol) 检查，代理类两者都过不了，
+    会导致真实 run 直接崩或 execute 工具被剔除。动态子类 + __class__ 指派后：
+    isinstance/类属性/继承方法（grep_raw 等内部自调 self.execute）全部保住，
+    同步与异步执行路径都过硬钩子。
+    """
+    base = type(backend)
 
-    def __getattr__(self, name):
-        return getattr(self._inner, name)
-
-    def execute(self, command: str, **kwargs) -> ExecuteResponse:
-        reason = check_execute(
-            self._user, command,
-            getattr(self._inner, "mode", "sandbox"),
-            working_dir=getattr(self._inner, "working_dir", ""),
+    def _reason(self, command: str) -> str | None:
+        return check_execute(
+            user, command,
+            getattr(self, "mode", "sandbox"),
+            working_dir=getattr(self, "working_dir", ""),
         )
+
+    def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+        reason = _reason(self, command)
         if reason is not None:
             return ExecuteResponse(output="平台策略拦截：" + reason, exit_code=1)
-        return self._inner.execute(command, **kwargs)
+        return base.execute(self, command, timeout=timeout)
 
+    async def aexecute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+        reason = _reason(self, command)
+        if reason is not None:
+            return ExecuteResponse(output="平台策略拦截：" + reason, exit_code=1)
+        return await base.aexecute(self, command, timeout=timeout)
 
-def wrap_backend(backend, user: dict | None):
-    return _PolicyBackend(backend, user)
+    # 显式 timeout 形参必须保留：中间件按签名判断是否支持 timeout
+    sub = type("Policy" + base.__name__, (base,), {"execute": execute, "aexecute": aexecute})
+    backend.__class__ = sub
+    return backend

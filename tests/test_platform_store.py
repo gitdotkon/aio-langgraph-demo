@@ -131,5 +131,21 @@ except RuntimeError:
 check("users 损坏必须报错（不能静默重建 admin）", ok)
 check("损坏的 users.json 原样保留", users_path.read_text(encoding="utf-8") == "{ broken")
 
+# ------------------------------------------- bootstrap 失败不留半截 users.json
+case("bootstrap 失败不留半截 users.json")
+fresh = tempfile.mkdtemp(prefix="platform-bootstrap-")
+os.environ["PLATFORM_DIR"] = fresh
+os.environ["ADMIN_INITIAL_PASSWORD"] = ""
+try:
+    ps.bootstrap()
+    ok = False
+except ValueError:
+    ok = True
+check("空初始密码 bootstrap 报错", ok)
+check("不留半截 users.json（否则永久锁死）", not (Path(fresh) / "users.json").exists())
+os.environ["ADMIN_INITIAL_PASSWORD"] = "recover-pass"
+check("修正后重试成功", ps.bootstrap()["admin_created"] is True)
+check("恢复后 admin 可用", ps.authenticate("admin", "recover-pass") is not None)
+
 print("\n" + ("全部通过" if not FAILURES else f"{len(FAILURES)} 条失败: {FAILURES}"))
 sys.exit(1 if FAILURES else 0)

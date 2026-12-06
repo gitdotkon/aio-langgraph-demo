@@ -106,9 +106,11 @@ def _read_users() -> dict:
 
 
 def _bootstrap_admin() -> None:
-    data = {"version": USERS_VERSION, "users": []}
-    _atomic_write(_users_path(), data)
-    create_user("admin", os.getenv("ADMIN_INITIAL_PASSWORD", "admin123"), role="admin")
+    # 先构造完整 admin 记录（校验失败在任何落盘之前抛出），再一次性原子写——
+    # 不能先写空文件再 create_user：失败会留下半截 users.json，下次启动
+    # 以为已 bootstrap，永久静默锁死（无 admin 可登录）
+    user = _build_user("admin", os.getenv("ADMIN_INITIAL_PASSWORD", "admin123"), role="admin")
+    _atomic_write(_users_path(), {"version": USERS_VERSION, "users": [user]})
 
 
 def bootstrap() -> dict:
@@ -151,7 +153,8 @@ def _validate_org(org: dict) -> dict:
     return out
 
 
-def create_user(username: str, password: str, *, role: str = "user", org: dict | None = None) -> dict:
+def _build_user(username: str, password: str, *, role: str = "user", org: dict | None = None) -> dict:
+    """校验 + 构造完整用户记录（纯函数，无 IO）；create_user 与 bootstrap 共用。"""
     if not USERNAME_RE.match(username or ""):
         raise ValueError(f"非法用户名 {username!r}：需匹配 ^[a-z0-9_-]{{3,32}}$")
     if not password:
@@ -160,20 +163,24 @@ def create_user(username: str, password: str, *, role: str = "user", org: dict |
         raise ValueError(f"非法 role {role!r}：只允许 user / admin")
     org_clean = _validate_org(org or {})
     now = time.time()
+    return {
+        "username": username,
+        "password_hash": hash_password(password),
+        "role": role,
+        "active": True,
+        "org": org_clean,
+        "personal": {"preferences": ""},
+        "created_at": now,
+        "updated_at": now,
+    }
+
+
+def create_user(username: str, password: str, *, role: str = "user", org: dict | None = None) -> dict:
+    user = _build_user(username, password, role=role, org=org)
     with _users_lock:
         data = _read_users()
         if _find_user(data, username) is not None:
             raise ValueError(f"用户名已存在: {username}")
-        user = {
-            "username": username,
-            "password_hash": hash_password(password),
-            "role": role,
-            "active": True,
-            "org": org_clean,
-            "personal": {"preferences": ""},
-            "created_at": now,
-            "updated_at": now,
-        }
         data["users"].append(user)
         _atomic_write(_users_path(), data)
         return dict(user)

@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import posixpath
 import uuid
 import webbrowser
 from contextlib import asynccontextmanager
@@ -284,6 +285,9 @@ async def _check_file_access(path: str, user: dict) -> None:
         rel = target.relative_to(root)
         seg = rel.parts[0] if rel.parts else ""
     else:
+        # 必须先归一化再验前缀/取首段：否则 /home/gem/<自己的sid>/../<他人sid>/x
+        # 这类前缀内 .. 穿越会绕过归属校验（web 层是指定的执法点）
+        path = posixpath.normpath(path)
         if path != SANDBOX_WORKING_DIR and not path.startswith(SANDBOX_WORKING_DIR + "/"):
             raise HTTPException(status_code=400, detail="path must be inside the sandbox working dir")
         rest = path[len(SANDBOX_WORKING_DIR):].lstrip("/")
@@ -804,7 +808,7 @@ async def list_files(path: str | None = None, session_id: str | None = None, use
             raise HTTPException(status_code=503, detail=f"list failed: {exc}") from exc
 
     client = app.state.client
-    path = path or _working_dir(sid)
+    path = posixpath.normpath(path or _working_dir(sid))
     hide_orphans = path == SANDBOX_WORKING_DIR and user.get("role") != "admin"
 
     def _ls() -> list[dict]:
@@ -859,6 +863,7 @@ async def read_file(path: str, user: dict = Depends(current_user)):
             raise HTTPException(status_code=503, detail=f"read failed: {exc}") from exc
 
     client = app.state.client
+    path = posixpath.normpath(path)
 
     def _read() -> str:
         resp = client.file.read_file(file=path, start_line=0, end_line=6000)
@@ -888,6 +893,7 @@ async def open_in_sandbox(req: OpenRequest, user: dict = Depends(current_user)):
         opened = await asyncio.to_thread(webbrowser.open, target.as_uri())
         return {"ok": opened, "path": str(target), "detail": "opened in host browser (local mode)"}
 
+    path = posixpath.normpath(path)
     if not path.startswith(SANDBOX_WORKING_DIR + "/"):
         raise HTTPException(status_code=400, detail="path must be inside the sandbox working dir")
     # crude sanitize: keep it a plain filesystem path
