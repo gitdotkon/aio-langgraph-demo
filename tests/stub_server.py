@@ -1,3 +1,5 @@
+# Created: 2026-11-28
+# Author: gitdotkon
 """零额度的「假 agent」真服务，专给前端手测/Browser 子代理用。
 
 跟 tests/test_web_sessions.py 一样的套路：把 create_agent / open_backend /

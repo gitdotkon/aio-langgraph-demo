@@ -1,3 +1,5 @@
+# Created: 2026-12-06
+# Author: gitdotkon
 """认证：无状态 HMAC 签名 Cookie + FastAPI 依赖注入。
 
 设计（spec §6）：

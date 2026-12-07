@@ -1,3 +1,5 @@
+# Created: 2026-12-06
+# Author: gitdotkon
 """三层 context 拼块：企业级 → 用户组织身份 → 个人偏好（纯函数，无 IO）。
 
 文案逐字按 spec §7（docs/superpowers/specs/2026-12-06-enterprise-context-design.md）。

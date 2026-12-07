@@ -1,3 +1,5 @@
+# Created: 2026-12-06
+# Author: gitdotkon
 """policy 硬拦截钩子的零依赖自测：`python tests/test_policy.py`
 
 本地模式黑名单 + 代理包装 + open_backend 集成（LOCAL_WORKSPACE_DIR 指临时目录）。

@@ -1,3 +1,5 @@
+# Created: 2026-11-28
+# Author: gitdotkon
 """会话与运行记录的本地文件存储：JSONL 是唯一真源。
 
 设计要点（见 docs/superpowers/specs/2026-10-05-session-management-design.md）：

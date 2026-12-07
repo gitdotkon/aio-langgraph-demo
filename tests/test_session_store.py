@@ -1,3 +1,5 @@
+# Created: 2026-11-28
+# Author: gitdotkon
 """session_store 的零依赖自测：`python tests/test_session_store.py`
 
 不用 pytest（项目目前没有测试依赖），靠显式断言 + 打印，任何一条挂了退出码非 0。

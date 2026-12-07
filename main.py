@@ -1,3 +1,5 @@
+# Created: 2026-09-20
+# Author: gitdotkon
 import asyncio
 import os
 import sys

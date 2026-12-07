@@ -1,3 +1,5 @@
+// Created: 2026-11-28
+// Author: gitdotkon
 // derivePlanSteps / extractPlan 的零依赖自测：`node tests/test_plan_steps.js`
 // 不复制实现：从 static/index.html 里把这两个纯函数扣出来 eval，防止测试与页面漂移。
 const fs = require("node:fs");

@@ -1,3 +1,5 @@
+# Created: 2026-09-20
+# Author: gitdotkon
 """Shared agent construction for both the CLI (main.py) and the Web UI (web_app.py).
 
 Keeps the system prompt, model wiring and sandbox client creation in one place so
