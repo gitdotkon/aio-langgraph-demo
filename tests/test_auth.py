@@ -1,3 +1,5 @@
+# Created: 2026-12-06
+# Author: gitdotkon
 """auth 的零依赖自测：`python tests/test_auth.py`
 
 令牌签名/解析 + FastAPI 依赖行为（迷你 app，不碰 web_app）。

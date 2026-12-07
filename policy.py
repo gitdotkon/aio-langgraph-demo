@@ -1,3 +1,5 @@
+# Created: 2026-12-06
+# Author: gitdotkon
 """权限硬拦截钩子（先软后硬，spec §8）。
 
 软约束在 context 注入文案里由 Agent 自我把握；本模块是平台级硬钩子，

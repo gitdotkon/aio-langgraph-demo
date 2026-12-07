@@ -1,3 +1,5 @@
+# Created: 2026-12-06
+# Author: gitdotkon
 """platform_store 的零依赖自测：`python tests/test_platform_store.py`
 
 所有用例跑在临时目录里（PLATFORM_DIR 指过去），不碰项目 data/。

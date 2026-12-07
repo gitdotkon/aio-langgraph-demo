@@ -1,3 +1,5 @@
+# Created: 2026-12-06
+# Author: gitdotkon
 """三层 context 注入的零依赖自测：`python tests/test_context_injection.py`
 
 本文件两段：纯函数拼块 + 提示词插槽（Task 3）；run/CLI 注入（Task 9 追加）。

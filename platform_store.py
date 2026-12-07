@@ -1,3 +1,5 @@
+# Created: 2026-12-06
+# Author: gitdotkon
 """平台级数据的本地存储：公司属性 + 本地账号 + Cookie secret。
 
 设计要点（见 docs/superpowers/specs/2026-12-07-sqlite-user-store-design.md）：

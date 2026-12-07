@@ -1,3 +1,5 @@
+# Created: 2026-12-06
+# Author: gitdotkon
 """会话/run/文件归属的零依赖自测：`python tests/test_ownership.py`
 
 骨架照 test_web_sessions.py：假 agent 跑真 web_app 路径。

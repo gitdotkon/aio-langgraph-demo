@@ -1,3 +1,5 @@
+# Created: 2026-09-20
+# Author: gitdotkon
 """AIO Sandbox backend for LangChain DeepAgents.
 
 Implements the DeepAgents BaseSandbox protocol using the agent-sandbox SDK.

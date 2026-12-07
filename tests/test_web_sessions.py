@@ -1,3 +1,5 @@
+# Created: 2026-11-28
+# Author: gitdotkon
 """web_app 会话层的零依赖自测：`python tests/test_web_sessions.py`
 
 不发真的模型请求（省额度）：把 create_agent / open_backend 换成假对象，
