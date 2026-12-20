@@ -64,7 +64,7 @@ class _FakeAgent:
 
 web_app.open_backend = lambda client=None, session_id=None, *, user=None: _FakeBackend()
 web_app.sandbox_reachable = lambda: False
-web_app.create_agent = lambda backend, *, plan_mode, context_block="", template_id="market-research": _FakeAgent()
+web_app.create_agent = lambda backend, *, plan_mode, context_block="", skills_block="", template_id="market-research": _FakeAgent()
 
 
 def wait_done(client, run_id: str, timeout: float = 5.0) -> str:

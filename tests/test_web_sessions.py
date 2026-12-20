@@ -73,7 +73,7 @@ class _FakeAgent:
 
 web_app.open_backend = lambda client=None, session_id=None, *, user=None: _FakeBackend()
 web_app.sandbox_reachable = lambda: False  # 免得每次 run_start 都去探沙箱
-web_app.create_agent = lambda backend, *, plan_mode, context_block="", template_id="market-research": _FakeAgent()
+web_app.create_agent = lambda backend, *, plan_mode, context_block="", skills_block="", template_id="market-research": _FakeAgent()
 
 
 def wait_done(client, run_id: str, timeout: float = 5.0) -> str:
@@ -174,7 +174,7 @@ with TestClient(web_app.app) as client:
     check("run_count 记到 2", two["session"]["run_count"] == 2)
 
     # -------------------------------------------------------------------- 409
-    web_app.create_agent = lambda backend, *, plan_mode, context_block="", template_id="market-research": _FakeAgent(delay=0.4)
+    web_app.create_agent = lambda backend, *, plan_mode, context_block="", skills_block="", template_id="market-research": _FakeAgent(delay=0.4)
     run3 = client.post("/api/runs", json={"message": "长任务", "session_id": sid}).json()["run_id"]
     conflict = client.post("/api/runs", json={"message": "同会话再来一发", "session_id": sid})
     check("同会话并发返回 409", conflict.status_code == 409, conflict.text)
@@ -191,7 +191,7 @@ with TestClient(web_app.app) as client:
     r4 = client.post("/api/runs", json={"message": "打断后新任务", "session_id": sid})
     check("打断后可以再发 run", r4.status_code == 200, r4.text)
     check("打断后的新 run 也能跑完", wait_done(client, r4.json()["run_id"]) == "done")
-    web_app.create_agent = lambda backend, *, plan_mode, context_block="", template_id="market-research": _FakeAgent()
+    web_app.create_agent = lambda backend, *, plan_mode, context_block="", skills_block="", template_id="market-research": _FakeAgent()
 
     # ------------------------------------------------------------------ stream
     body = stream_body(client, f"/api/runs/{r4.json()['run_id']}/stream?skip=3")

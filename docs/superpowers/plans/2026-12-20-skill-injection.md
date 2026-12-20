@@ -567,8 +567,14 @@ from context import build_context_block, build_skills_block  # noqa: E402
         skills_block = build_skills_block(skills)
 ```
 `create_agent` 调用加 `skills_block=skills_block`。
+
+同步更新既有测试的假 agent 签名（镜像真实接口，加 `skills_block=""` 关键字参数，否则后台 run 报 TypeError）：
+- `tests/test_templates_api.py` 的 `_fake_create_agent`
+- `tests/test_web_sessions.py` 三处 `web_app.create_agent = lambda ...`
+- `tests/test_ownership.py` 一处 `web_app.create_agent = lambda ...`
+
 - [ ] **Step 4: 跑测试确认通过**：`.venv/bin/python tests/test_skill_mount.py` 全绿；回归 `.venv/bin/python tests/test_templates_api.py`、`.venv/bin/python tests/test_web_sessions.py`、`.venv/bin/python tests/test_ownership.py`。
-- [ ] **Step 5: commit**：`git add web_app.py tests/test_skill_mount.py && git commit -m "feat(skills): run 注入——run_start 挂载快照/失效跳过+system 提示/预算用尽跳过/正文不落 JSONL"`
+- [ ] **Step 5: commit**：`git add web_app.py tests/test_skill_mount.py tests/test_templates_api.py tests/test_web_sessions.py tests/test_ownership.py && git commit -m "feat(skills): run 注入——run_start 挂载快照/失效跳过+system 提示/预算用尽跳过/正文不落 JSONL"`
 
 ---
 

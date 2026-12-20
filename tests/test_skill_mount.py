@@ -141,6 +141,64 @@ with TestClient(web_app.app) as client:
     check("admin 写他人会话 → 403", client.patch(f"/api/sessions/{u_sid}",
           json={"skill_ids": []}).status_code == 403)
 
+    # ---------------------------------------------------------- run 注入
+    r = client.post("/api/runs", json={"message": "调研 X", "session_id": sid})
+    check("带挂载发 run 200", r.status_code == 200, r.text)
+    rid = r.json()["run_id"]
+    check("run 跑完", wait_done(client, rid) == "done")
+    rec = run_start_rec(sid, rid)
+    check("run_start 落挂载快照", rec is not None and rec.get("skill_ids") == ["skill-a", "skill-b"], str(rec))
+    blk = AGENT_KWARGS[-1]["skills_block"]
+    check("提示词含技能名与正文", "技能甲" in blk and "BODY_MARKER_skill-a" in blk
+          and "BODY_MARKER_skill-b" in blk, blk[:200])
+    check("正文不落 JSONL（反目标）", "BODY_MARKER_skill-a" not in jsonl_text(sid))
+    detail = client.get(f"/api/sessions/{sid}").json()
+    run_view = next(x for x in detail["runs"] if x["id"] == rid)
+    check("sessions 详情 run 带 skill_ids", run_view.get("skill_ids") == ["skill-a", "skill-b"], str(run_view))
+
+    # 无挂载 run：skills_block 为空（提示词逐字不变由 test_agent_templates 快照保证）
+    client.patch(f"/api/sessions/{sid}", json={"skill_ids": []})
+    r2 = client.post("/api/runs", json={"message": "无技能", "session_id": sid})
+    rid2 = r2.json()["run_id"]
+    check("无挂载 run 跑完", wait_done(client, rid2) == "done")
+    check("无挂载 skills_block 为空", AGENT_KWARGS[-1]["skills_block"] == "")
+    check("run_start 快照为空数组", run_start_rec(sid, rid2).get("skill_ids") == [])
+
+    # ---------------------------------------------------------- 失效兜底
+    client.patch(f"/api/sessions/{sid}", json={"skill_ids": ["skill-a", "skill-b"]})
+    (Path(SKILLS_TMP) / "skill-a" / "SKILL.md").write_text("坏了", encoding="utf-8")
+    shutil.rmtree(Path(SKILLS_TMP) / "skill-b")
+    r3 = client.post("/api/runs", json={"message": "失效", "session_id": sid})
+    rid3 = r3.json()["run_id"]
+    check("失效不阻塞 run", wait_done(client, rid3) == "done")
+    evs = [json.loads(l)["event"] for l in jsonl_text(sid).splitlines()
+           if l.strip() and json.loads(l).get("t") == "event"
+           and json.loads(l).get("run_id") == rid3]
+    notes = [e for e in evs if e.get("role") == "system"]
+    check("损坏技能有 system 提示", any("skill-a" in e["content"] for e in notes), str(notes))
+    check("被删技能有 system 提示", any("skill-b" in e["content"] for e in notes), str(notes))
+    check("全失效 skills_block 为空", AGENT_KWARGS[-1]["skills_block"] == "")
+    check("提示不含正文", all("BODY_MARKER" not in e["content"] for e in notes))
+
+    # ---------------------------------------------------------- run 时超预算
+    # 挂载时 60+60+8=128KB 恰好过线；随后 admin 把 small-c 改大到 64KB → run 时跳过
+    for id_, kb in [("big-a", 60), ("big-b", 60), ("small-c", 8)]:
+        client.post("/api/skills", json={"id": id_, "name": id_, "description": "d",
+                                         "body": "y" * (kb * 1024)})
+    ok = client.patch(f"/api/sessions/{sid}", json={"skill_ids": ["big-a", "big-b", "small-c"]})
+    check("128KB 恰好可挂载", ok.status_code == 200, ok.text)
+    client.put("/api/skills/small-c", json={"body": "z" * (64 * 1024 - 100)})
+    r4 = client.post("/api/runs", json={"message": "预算", "session_id": sid})
+    rid4 = r4.json()["run_id"]
+    check("超预算 run 照常完成", wait_done(client, rid4) == "done")
+    blk4 = AGENT_KWARGS[-1]["skills_block"]
+    check("按序注入到预算用尽", "big-a" in blk4 and "big-b" in blk4 and "small-c" not in blk4)
+    evs4 = [json.loads(l)["event"] for l in jsonl_text(sid).splitlines()
+            if l.strip() and json.loads(l).get("t") == "event"
+            and json.loads(l).get("run_id") == rid4]
+    check("超预算跳过有 system 提示",
+          any(e.get("role") == "system" and "small-c" in e["content"] for e in evs4), str(evs4)[:300])
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} 条失败: {FAILURES}")

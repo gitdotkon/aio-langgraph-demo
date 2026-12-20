@@ -35,7 +35,7 @@ import auth  # noqa: E402
 import platform_store  # noqa: E402
 import skill_store  # noqa: E402
 from auth import current_user, require_admin  # noqa: E402
-from context import build_context_block  # noqa: E402
+from context import build_context_block, build_skills_block  # noqa: E402
 from agent_templates import DEFAULT_TEMPLATE_ID, get_template, list_templates  # noqa: E402
 
 from agent_core import (  # noqa: E402
@@ -399,9 +399,12 @@ async def _execute_run(run: _Run):
     client = app.state.client
     backend = None
     try:
+        meta = await asyncio.to_thread(store_get, run.session_id)
+        mounted = list((meta or {}).get("skill_ids") or [])
         await _persist(run.session_id, {
             "t": "run_start", "run_id": run.id, "message": run.message,
             "plan_mode": run.plan_mode, "template_id": run.template_id,
+            "skill_ids": mounted,
             "mode": "sandbox" if sandbox_reachable() else "local",
             "working_dir": _working_dir(run.session_id),
         })
@@ -412,6 +415,28 @@ async def _execute_run(run: _Run):
         user = await asyncio.to_thread(platform_store.get_user, run.owner)
         company = await asyncio.to_thread(platform_store.get_company)
         context_block = build_context_block(user, company)
+
+        # 技能挂载每次 run 重读（admin 改库下一 run 即生效）；失效/超预算跳过 + system 提示；
+        # 正文只进系统提示词，不落 JSONL（它不是会话事实）
+        skills: list[dict] = []
+        used = 0
+        for sk_id in mounted:
+            try:
+                skill = await asyncio.to_thread(skill_store.get_skill, sk_id)
+            except skill_store.SkillNotFound:
+                await _emit(run, {"role": "system", "content": f"技能 {sk_id} 已被删除，本次已跳过"})
+                continue
+            except skill_store.SkillCorrupted as exc:
+                await _emit(run, {"role": "system", "content": f"技能 {sk_id} 不可用（{exc}），本次已跳过"})
+                continue
+            size = len(skill["body"].encode("utf-8"))
+            if used + size > MAX_MOUNTED_BYTES:
+                await _emit(run, {"role": "system",
+                                  "content": f"技能 {sk_id} 超出本次注入预算（{MAX_MOUNTED_BYTES // 1024}KB），本次已跳过"})
+                continue
+            skills.append(skill)
+            used += size
+        skills_block = build_skills_block(skills)
 
         # open_backend 优先沙箱，连不通自动降级 LocalShellBackend（本地 runtime）；
         # user 传入使两种模式都过 policy 硬拦截钩子
@@ -431,7 +456,7 @@ async def _execute_run(run: _Run):
         messages = messages_from_dicts(history)
 
         agent = create_agent(backend, plan_mode=run.plan_mode, context_block=context_block,
-                             template_id=run.template_id)
+                             skills_block=skills_block, template_id=run.template_id)
         # stream_mode="values" 连初始状态一起往外发，第一个 chunk 里就是我们传进去的
         # 整段历史；seen 从输入长度起算，否则上一轮的 AI/工具消息会被当新事件重复落盘。
         seen = len(messages)

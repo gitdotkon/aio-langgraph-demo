@@ -78,7 +78,8 @@ class _FakeAgent:
 AGENT_KWARGS: list[dict] = []
 
 
-def _fake_create_agent(backend, *, plan_mode, context_block="", template_id=at.DEFAULT_TEMPLATE_ID):
+def _fake_create_agent(backend, *, plan_mode, context_block="", template_id=at.DEFAULT_TEMPLATE_ID,
+                       skills_block=""):
     AGENT_KWARGS.append({"plan_mode": plan_mode, "template_id": template_id})
     return _FakeAgent()
 
