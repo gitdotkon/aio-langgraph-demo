@@ -96,7 +96,7 @@ class _FakeAgent:
 captured = {}
 
 
-def fake_create_agent(backend, *, plan_mode, context_block="", template_id="market-research"):
+def fake_create_agent(backend, *, plan_mode, context_block="", skills_block="", template_id="market-research"):
     captured["block"] = context_block
     captured["backend"] = backend
     return _FakeAgent()

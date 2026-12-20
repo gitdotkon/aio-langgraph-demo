@@ -97,7 +97,7 @@ class _FakeAgent:
 
 web_app.open_backend = lambda client=None, session_id=None, *, user=None: _FakeBackend(session_id)
 web_app.sandbox_reachable = lambda: False
-web_app.create_agent = lambda backend, *, plan_mode, context_block="", template_id="market-research": _FakeAgent(backend, plan_mode)
+web_app.create_agent = lambda backend, *, plan_mode, context_block="", skills_block="", template_id="market-research": _FakeAgent(backend, plan_mode)
 
 
 if __name__ == "__main__":

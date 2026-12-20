@@ -572,6 +572,7 @@ from context import build_context_block, build_skills_block  # noqa: E402
 - `tests/test_templates_api.py` 的 `_fake_create_agent`
 - `tests/test_web_sessions.py` 三处 `web_app.create_agent = lambda ...`
 - `tests/test_ownership.py` 一处 `web_app.create_agent = lambda ...`
+- `tests/test_context_injection.py` 的 `fake_create_agent`（全量回归时发现的同类遗漏）
 
 - [ ] **Step 4: 跑测试确认通过**：`.venv/bin/python tests/test_skill_mount.py` 全绿；回归 `.venv/bin/python tests/test_templates_api.py`、`.venv/bin/python tests/test_web_sessions.py`、`.venv/bin/python tests/test_ownership.py`。
 - [ ] **Step 5: commit**：`git add web_app.py tests/test_skill_mount.py tests/test_templates_api.py tests/test_web_sessions.py tests/test_ownership.py && git commit -m "feat(skills): run 注入——run_start 挂载快照/失效跳过+system 提示/预算用尽跳过/正文不落 JSONL"`
