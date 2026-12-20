@@ -169,5 +169,45 @@ check("删除返回 True", ss.delete_session(sid2) is True)
 check("文件随之消失", not (Path(tmp) / f"{sid2}.jsonl").exists())
 check("删不存在的会话返回 False", ss.delete_session("zzzzzz") is False)
 
+# ------------------------------------------------------------------ skill_ids 挂载
+case("skill_ids 会话级挂载")
+sk_sid = ss.create_session(owner="alice")["id"]
+check("新会话 skill_ids 默认 []", ss.get_session(sk_sid)["skill_ids"] == [])
+ss.update_session(sk_sid, skill_ids=["demo-skill", "demo-skill", "other-skill"])
+got_meta = ss.get_session(sk_sid)
+check("update 去重保序", got_meta["skill_ids"] == ["demo-skill", "other-skill"], str(got_meta))
+check("update 不动 owner", got_meta["owner"] == "alice")
+check("list 也带 skill_ids",
+      next(s for s in ss.list_sessions() if s["id"] == sk_sid)["skill_ids"] == ["demo-skill", "other-skill"])
+ss.update_session(sk_sid, skill_ids=[])
+check("空数组 = 全部卸载", ss.get_session(sk_sid)["skill_ids"] == [])
+try:
+    ss.update_session(sk_sid, skill_ids="not-a-list")
+    check("非数组抛 ValueError", False)
+except ValueError:
+    check("非数组抛 ValueError", True)
+
+# 旧数据缺字段：手工造一个无 skill_ids 的 index 项
+import json as _json
+_idx_path = Path(tmp) / "index.json"
+_idx = _json.loads(_idx_path.read_text(encoding="utf-8"))
+for _s in _idx["sessions"]:
+    _s.pop("skill_ids", None)
+_idx_path.write_text(_json.dumps(_idx, ensure_ascii=False), encoding="utf-8")
+check("旧数据缺字段视为 []", ss.get_session(sk_sid)["skill_ids"] == [])
+
+# group_runs 透传（两分支）
+ss.append(sk_sid, {"t": "run_start", "run_id": "sk0", "message": "旧记录"})
+ss.append(sk_sid, {"t": "run_start", "run_id": "sk1", "message": "m", "skill_ids": ["demo-skill"]})
+_g = ss.group_runs(ss.read_session(sk_sid)["records"])
+check("group_runs 透传 skill_ids", next(r for r in _g if r["id"] == "sk1")["skill_ids"] == ["demo-skill"])
+check("老 run_start 无字段 → []", next(r for r in _g if r["id"] == "sk0")["skill_ids"] == [])
+_orphan = ss.group_runs([{"t": "event", "run_id": "sk2", "event": {"role": "user", "content": "x"}}])
+check("缺 run_start 兜底分支带 skill_ids=[]", _orphan[0]["skill_ids"] == [])
+
+# index 损坏重建：从最近 run_start 恢复挂载快照
+_idx_path.write_text("{损坏", encoding="utf-8")
+check("重建后 skill_ids 从 run_start 恢复", ss.get_session(sk_sid)["skill_ids"] == ["demo-skill"])
+
 print("\n" + ("全部通过" if not FAILURES else f"{len(FAILURES)} 条失败: {FAILURES}"))
 sys.exit(1 if FAILURES else 0)

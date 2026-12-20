@@ -99,6 +99,7 @@ def _session_from_file(path: Path) -> dict | None:
         "order": 0,
         "closed": True,
         "last_plan_mode": True,
+        "skill_ids": [],
         "run_count": 0,
         "owner": "admin",  # 从文件反推无从知晓归属：旧数据一律归 admin
     }
@@ -118,6 +119,7 @@ def _session_from_file(path: Path) -> dict | None:
                 if rec.get("t") == "run_start":
                     meta["run_count"] += 1
                     meta["last_plan_mode"] = bool(rec.get("plan_mode", True))
+                    meta["skill_ids"] = list(rec.get("skill_ids") or [])
                     if not meta["title"]:
                         meta["title"] = _make_title(rec.get("message") or "")
                         meta["created_at"] = rec.get("ts") or meta["created_at"]
@@ -192,6 +194,7 @@ def list_sessions(include_closed: bool = False, *, owner: str | None = None) -> 
             continue
         item = dict(s)
         item.setdefault("run_count", 0)
+        item.setdefault("skill_ids", [])
         item["owner"] = _owner(item)
         if owner is not None and item["owner"] != owner:
             continue
@@ -206,6 +209,7 @@ def get_session(sid: str) -> dict | None:
     if not s:
         return None
     item = dict(s)
+    item.setdefault("skill_ids", [])
     item["owner"] = _owner(item)
     return item
 
@@ -224,6 +228,7 @@ def create_session(title: str = "", *, plan_mode: bool = True, owner: str = "adm
             "order": order,
             "closed": False,
             "last_plan_mode": bool(plan_mode),
+            "skill_ids": [],
             "run_count": 0,
             "owner": owner,
         }
@@ -235,8 +240,8 @@ def create_session(title: str = "", *, plan_mode: bool = True, owner: str = "adm
 
 
 def update_session(sid: str, **fields) -> dict:
-    """允许改：title / order / closed / last_plan_mode。"""
-    allowed = {"title", "order", "closed", "last_plan_mode"}
+    """允许改：title / order / closed / last_plan_mode / skill_ids。"""
+    allowed = {"title", "order", "closed", "last_plan_mode", "skill_ids"}
     patch = {k: v for k, v in fields.items() if k in allowed}
     with _index_lock:
         data = _read_index()
@@ -251,6 +256,11 @@ def update_session(sid: str, **fields) -> dict:
             patch["closed"] = bool(patch["closed"])
         if "last_plan_mode" in patch:
             patch["last_plan_mode"] = bool(patch["last_plan_mode"])
+        if "skill_ids" in patch:
+            ids = patch["skill_ids"]
+            if not isinstance(ids, list) or any(not isinstance(x, str) for x in ids):
+                raise ValueError("skill_ids 须为字符串数组")
+            patch["skill_ids"] = list(dict.fromkeys(ids))
         s.update(patch)
         s["updated_at"] = time.time()
         _write_index(data)
@@ -382,6 +392,7 @@ def group_runs(records: list[dict]) -> list[dict]:
                 "message": r.get("message") or "",
                 "plan_mode": bool(r.get("plan_mode", True)),
                 "template_id": r.get("template_id"),
+                "skill_ids": list(r.get("skill_ids") or []),
                 "mode": r.get("mode"),
                 "working_dir": r.get("working_dir"),
                 "started_at": r.get("ts"),
@@ -395,6 +406,7 @@ def group_runs(records: list[dict]) -> list[dict]:
             # 缺 run_start（老数据或裁剪残留）：补一个壳，事件不丢
             run = {
                 "id": rid, "message": "", "plan_mode": True, "template_id": r.get("template_id"),
+                "skill_ids": list(r.get("skill_ids") or []),
                 "mode": None,
                 "working_dir": None, "started_at": r.get("ts"), "ended_at": None,
                 "status": "running", "events": [],

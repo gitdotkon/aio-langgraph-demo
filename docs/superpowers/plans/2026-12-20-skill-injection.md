@@ -84,10 +84,11 @@ _idx_path.write_text(_json.dumps(_idx, ensure_ascii=False), encoding="utf-8")
 check("旧数据缺字段视为 []", ss.get_session(sk_sid)["skill_ids"] == [])
 
 # group_runs 透传（两分支）
+ss.append(sk_sid, {"t": "run_start", "run_id": "sk0", "message": "旧记录"})
 ss.append(sk_sid, {"t": "run_start", "run_id": "sk1", "message": "m", "skill_ids": ["demo-skill"]})
 _g = ss.group_runs(ss.read_session(sk_sid)["records"])
 check("group_runs 透传 skill_ids", next(r for r in _g if r["id"] == "sk1")["skill_ids"] == ["demo-skill"])
-check("老 run_start 无字段 → []", next(r for r in _g if r["id"] != "sk1")["skill_ids"] == [])
+check("老 run_start 无字段 → []", next(r for r in _g if r["id"] == "sk0")["skill_ids"] == [])
 _orphan = ss.group_runs([{"t": "event", "run_id": "sk2", "event": {"role": "user", "content": "x"}}])
 check("缺 run_start 兜底分支带 skill_ids=[]", _orphan[0]["skill_ids"] == [])
 
