@@ -49,8 +49,9 @@ check("get 带 id", got["id"] == "market-research")
 check("updated_at = 文件 mtime", abs(got["updated_at"] - (Path(TMP) / "market-research" / "SKILL.md").stat().st_mtime) < 1)
 
 listed = sk.list_skills()
-check("list 形状 {id,name,description,updated_at}",
-      listed and set(listed[0]) == {"id", "name", "description", "updated_at"}, str(listed))
+check("list 形状 {id,name,description,updated_at,size}",
+      listed and set(listed[0]) == {"id", "name", "description", "updated_at", "size"}, str(listed))
+check("size = body UTF-8 字节数", listed[0]["size"] == len(got["body"].encode("utf-8")), str(listed[0]))
 
 check("落盘位置 <SKILLS_DIR>/<id>/SKILL.md", (Path(TMP) / "market-research" / "SKILL.md").exists())
 check("原子写无 tmp 残留", not list(Path(TMP).rglob("*.tmp")) and not list(Path(TMP).rglob("tmp*")))

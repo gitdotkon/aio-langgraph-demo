@@ -50,8 +50,9 @@ with TestClient(web_app.app) as client:
     check("admin 新建 200", created.status_code == 200, created.text)
 
     listed = client.get("/api/skills").json()["skills"]
-    check("列表形状 {id,name,description,updated_at}",
-          listed and set(listed[0]) == {"id", "name", "description", "updated_at"}, str(listed))
+    check("列表形状 {id,name,description,updated_at,size}",
+          listed and set(listed[0]) == {"id", "name", "description", "updated_at", "size"}, str(listed))
+    check("size = body 字节数", listed[0]["size"] == len("# 流程\n1. 做".encode("utf-8")), str(listed[0]))
 
     detail = client.get("/api/skills/demo-skill")
     check("详情 200 全文", detail.status_code == 200, detail.text)

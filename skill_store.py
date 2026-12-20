@@ -147,12 +147,12 @@ def list_skills() -> list[dict]:
             out.append({"id": sid, "corrupted": True})
             continue
         try:
-            meta, _body, mtime = _read_parsed(sid)
+            meta, body, mtime = _read_parsed(sid)
         except SkillCorrupted:
             out.append({"id": sid, "corrupted": True})
             continue
         out.append({"id": sid, "name": meta["name"], "description": meta["description"],
-                    "updated_at": mtime})
+                    "updated_at": mtime, "size": len(body.encode("utf-8"))})
     return out
 
 
