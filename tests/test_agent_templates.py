@@ -85,6 +85,14 @@ check("不传 template == 默认模板",
 check("default_task 旧签名兼容", ac.default_task("/w") == tpl.default_task.replace("{WORKDIR}", "/w"))
 check("default_task 按模板替换", ac.default_task("/w", template_id="market-research").startswith("请对 AI 编程助手市场"))
 
+# {SKILLS} 插槽：位置正确、空则整段移除（逐字快照不破）
+ps = ac.build_system_prompt("/w", context_block="CTX_MARKER", skills_block="SKILL_MARKER")
+check("skills 注入在 context 后协议前",
+      ps.index("CTX_MARKER") < ps.index("SKILL_MARKER") < ps.index("执行协议"))
+check("空 skills 不留占位", "{SKILLS}" not in p)
+check("不传 skills_block == 逐字快照", ac.build_system_prompt("/home/gem") == snapshot)
+check("空串 skills_block == 逐字快照", ac.build_system_prompt("/home/gem", skills_block="") == snapshot)
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} 条失败: {FAILURES}")

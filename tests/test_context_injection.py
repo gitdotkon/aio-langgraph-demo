@@ -161,5 +161,18 @@ except SystemExit:
 check("CLI_USER 不存在报错退出", ok)
 del os.environ["CLI_USER"]
 
+# ------------------------------------------------------------------ 技能拼块
+from context import build_skills_block  # noqa: E402
+
+check("空技能列表返回空串", build_skills_block([]) == "")
+_one = build_skills_block([{"name": "调研流程", "description": "一句话", "body": "# 步骤\n1. 做"}])
+check("单技能含名称/描述/正文", "调研流程" in _one and "一句话" in _one and "# 步骤" in _one)
+check("拼块带平台说明", "技能指令包" in _one)
+_two = build_skills_block([
+    {"name": "甲", "description": "d1", "body": "B1_MARKER"},
+    {"name": "乙", "description": "d2", "body": "B2_MARKER"},
+])
+check("顺序 = 传入顺序", _two.index("B1_MARKER") < _two.index("B2_MARKER"))
+
 print("\n" + ("全部通过" if not FAILURES else f"{len(FAILURES)} 条失败: {FAILURES}"))
 sys.exit(1 if FAILURES else 0)

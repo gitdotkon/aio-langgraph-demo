@@ -33,11 +33,13 @@ SANDBOX_WORKING_DIR = "/home/gem"
 
 # 平台提示词骨架：定位文本（角色/workflow/产物契约）走 agent_templates 插槽，
 # 平台只留执行协议/A2UI/沙箱能力段（Method 1/2/3 内联于骨架，属平台能力）。
-# 插槽顺序：{ROLE}→{WORKDIR}→{CONTEXT}→{PROTOCOL}→A2UI→能力段→{WORKFLOW}→{ARTIFACTS}
+# 插槽顺序：{ROLE}→{WORKDIR}→{CONTEXT}→{SKILLS}→{PROTOCOL}→A2UI→能力段→{WORKFLOW}→{ARTIFACTS}
 _PLATFORM_PROMPT = """{ROLE}
 Your working directory is {WORKDIR}. Write files there.
 
 {CONTEXT}
+
+{SKILLS}
 
 {PROTOCOL}
 
@@ -156,12 +158,14 @@ def build_system_prompt(
     sandbox_mode: bool = True,
     plan_mode: bool = True,
     context_block: str = "",
+    skills_block: str = "",
     template: AgentTemplate | None = None,
 ) -> str:
     """按工作目录、运行模式、执行模式与定位模板生成系统提示词。
 
     定位文本（role/workflow/artifacts）来自模板插槽；不传 template 用默认模板，
-    行为与旧版一致。context_block（三层企业上下文）插在角色之后、执行协议之前。
+    行为与旧版一致。context_block（三层企业上下文）与 skills_block（会话挂载技能）
+    依次插在角色之后、执行协议之前；空则整段移除（无技能时与旧版逐字一致）。
     """
     tpl = template or get_template(DEFAULT_TEMPLATE_ID)
     protocol = _PROTOCOL_PLAN if plan_mode else _PROTOCOL_DIRECT
@@ -173,6 +177,10 @@ def build_system_prompt(
         prompt = prompt.replace("{CONTEXT}", context_block)
     else:
         prompt = prompt.replace("{CONTEXT}\n\n", "")
+    if skills_block:
+        prompt = prompt.replace("{SKILLS}", skills_block)
+    else:
+        prompt = prompt.replace("{SKILLS}\n\n", "")
     prompt = prompt.replace("{PROTOCOL}", protocol)
     return prompt.replace("{METHOD3}", _BROWSER_METHOD if sandbox_mode else "")
 
@@ -349,18 +357,19 @@ def messages_from_dicts(dicts: list[dict]) -> list:
 
 
 def create_agent(backend, *, plan_mode: bool = True, context_block: str = "",
-                 template_id: str = DEFAULT_TEMPLATE_ID):
+                 skills_block: str = "", template_id: str = DEFAULT_TEMPLATE_ID):
     """创建 DeepAgents 深度智能体；系统提示词随后端模式、执行模式与定位模板调整。
 
     不再传 checkpointer：会话历史由 session_store 落盘，调用方在入参 messages 里
     直接携带重建好的历史消息（见 messages_from_dicts）。
-    context_block / template_id 透传给 build_system_prompt。
+    context_block / skills_block / template_id 透传给 build_system_prompt。
     """
     sandbox_mode = getattr(backend, "mode", "sandbox") == "sandbox"
     return create_deep_agent(
         system_prompt=build_system_prompt(
             backend.working_dir, sandbox_mode=sandbox_mode, plan_mode=plan_mode,
-            context_block=context_block, template=get_template(template_id),
+            context_block=context_block, skills_block=skills_block,
+            template=get_template(template_id),
         ),
         model=build_model(),
         backend=backend,

@@ -56,3 +56,22 @@ def build_context_block(user: dict | None, company: dict | None) -> str:
         sections.append("## 用户个人偏好（平台级，对该用户的所有智能体生效）\n" + prefs)
 
     return "\n\n".join(sections).strip()
+
+
+_SKILLS_INTRO = (
+    "## 技能指令包（平台注入）\n"
+    "以下是本会话挂载的技能指令包，执行任务时遵循其中的流程知识。"
+)
+
+
+def build_skills_block(skills: list[dict]) -> str:
+    """技能拼块（纯函数）：顺序 = 挂载顺序；空列表返回 ""（插槽整段移除）。
+
+    与 build_context_block 同一哲学：注入内容只进系统提示词，不落会话 JSONL。
+    """
+    if not skills:
+        return ""
+    sections = [_SKILLS_INTRO]
+    for s in skills:
+        sections.append(f"### 技能：{s['name']}\n{s['description']}\n\n{s['body']}")
+    return "\n\n".join(sections)
