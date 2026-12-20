@@ -126,6 +126,7 @@ class SessionPatch(BaseModel):
     order: float | None = None
     closed: bool | None = None
     plan_mode: bool | None = None
+    skill_ids: list[str] | None = None  # 会话级技能挂载；校验在 _validate_skill_mount
 
 
 class OpenRequest(BaseModel):
@@ -577,6 +578,33 @@ async def admin_put_company(req: CompanyUpdate, user: dict = Depends(require_adm
 
 # ------------------------------------------------------------------ 技能中心
 
+MAX_MOUNTED_SKILLS = 5
+MAX_MOUNTED_BYTES = 128 * 1024  # 正文总量预算（只算 body UTF-8 字节，spec §7）
+
+
+def _validate_skill_mount(ids: list[str]) -> list[str]:
+    """挂载校验（同步阻塞，调用方 to_thread）：形状/存在/非损坏/预算；失败 ValueError。"""
+    if not isinstance(ids, list) or any(not isinstance(x, str) for x in ids):
+        raise ValueError("skill_ids 须为字符串数组")
+    ids = list(dict.fromkeys(ids))
+    if len(ids) > MAX_MOUNTED_SKILLS:
+        raise ValueError(f"最多挂载 {MAX_MOUNTED_SKILLS} 个技能")
+    total = 0
+    for sk_id in ids:
+        if not skill_store.valid_skill_id(sk_id):
+            raise ValueError(f"非法 skill id: {sk_id!r}")
+        try:
+            skill = skill_store.get_skill(sk_id)
+        except skill_store.SkillNotFound:
+            raise ValueError(f"技能不存在: {sk_id}") from None
+        except skill_store.SkillCorrupted as exc:
+            raise ValueError(f"技能已损坏，无法挂载: {sk_id}（{exc}）") from None
+        total += len(skill["body"].encode("utf-8"))
+    if total > MAX_MOUNTED_BYTES:
+        raise ValueError(f"技能正文总量超过 {MAX_MOUNTED_BYTES // 1024}KB 上限")
+    return ids
+
+
 @app.get("/api/skills")
 async def list_skills_api(user: dict = Depends(current_user)):
     """全员浏览；损坏项不隐藏（{id,corrupted:true} 供 UI 链接修复）。"""
@@ -722,6 +750,11 @@ async def patch_session_api(sid: str, req: SessionPatch, user: dict = Depends(cu
         fields["closed"] = req.closed
     if req.plan_mode is not None:
         fields["last_plan_mode"] = req.plan_mode
+    if req.skill_ids is not None:
+        try:
+            fields["skill_ids"] = await asyncio.to_thread(_validate_skill_mount, req.skill_ids)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not fields:
         raise HTTPException(status_code=400, detail="没有要改的字段")
     meta = await asyncio.to_thread(store_update, sid, **fields)
