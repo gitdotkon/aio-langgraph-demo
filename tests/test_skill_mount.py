@@ -199,6 +199,17 @@ with TestClient(web_app.app) as client:
     check("超预算跳过有 system 提示",
           any(e.get("role") == "system" and "small-c" in e["content"] for e in evs4), str(evs4)[:300])
 
+    # ---------------------------------------------------------- CLI 参数解析
+    import main as cli  # noqa: E402
+    ids_, rest = cli._split_skills_arg(["--skills", "a,b", "调研", "X"])
+    check("CLI 拆出 ids 与剩余参数", ids_ == ["a", "b"] and rest == ["调研", "X"], str((ids_, rest)))
+    check("CLI 无 flag 原样返回", cli._split_skills_arg(["调研"]) == ([], ["调研"]))
+    try:
+        cli._split_skills_arg(["--skills"])
+        check("CLI --skills 缺值报错退出", False)
+    except SystemExit:
+        check("CLI --skills 缺值报错退出", True)
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} 条失败: {FAILURES}")
