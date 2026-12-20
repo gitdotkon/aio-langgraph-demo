@@ -732,6 +732,16 @@
   .c-skills__detailhead { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
   .c-skills__detailtitle { font-size: 15px; font-weight: 600; flex: 1; margin: 0; }
 
+  /* 技能挂载选择器：勾选行 + 徽标（复用 surface/primary 令牌） */
+  .c-skillpick { display: flex; align-items: baseline; gap: 8px; padding: 8px 10px; border-radius: 10px; cursor: pointer; }
+  .c-skillpick:hover { background: var(--c-surface); }
+  .c-skillpick--corrupt { opacity: .55; cursor: not-allowed; }
+  .c-skillpick__name { font-weight: 600; white-space: nowrap; }
+  .c-skillpick__desc { color: var(--c-fg-muted); font-size: 12px; flex: 1; }
+  .c-skillpick__badge { display: inline-block; min-width: 16px; margin-left: 4px; padding: 0 5px;
+    border-radius: 980px; background: var(--c-primary); color: var(--c-primary-fg);
+    font-size: 11px; line-height: 16px; text-align: center; }
+
   /* 触控设备：扩大点击热区，不依赖 hover 反馈 */
   @media (hover: none) and (pointer: coarse) {
     .c-btn { min-height: 40px; }
@@ -789,6 +799,8 @@
         <div class="c-composer__actions">
           <button class="c-btn c-btn--toggle" id="planToggle" type="button" aria-pressed="true"
                   title="开启后 Agent 先输出编号计划再执行，进度会在计划清单里逐条划掉">🗒 先规划后执行</button>
+          <button class="c-btn c-btn--ghost" id="skillPickerBtn" type="button"
+                  title="为本会话挂载技能指令包（下一个任务生效）">📚 技能<span class="c-skillpick__badge" id="skillBadge" hidden></span></button>
           <button class="c-btn" id="send" type="submit">发送</button>
           <button class="c-btn c-btn--danger" id="stop" type="button" disabled title="打断当前任务，恢复输入">打断</button>
           <button class="c-btn c-btn--ghost" id="background" type="button" disabled title="不占用输入框，让任务在后台跑完">后台执行</button>
@@ -955,7 +967,7 @@
   </div>
 </div>
 
-<!-- 技能中心：全员浏览列表/全文；新建/编辑/删除仅 admin。v1 只做库，挂载注入留给 Agent 生成 -->
+<!-- 技能中心：全员浏览列表/全文；新建/编辑/删除仅 admin。挂载入口在发送区「📚 技能」选择器 -->
 <div class="c-modal" id="skillsModal" hidden>
   <div class="c-modal__card">
     <div class="c-modal__head">
@@ -997,6 +1009,25 @@
   </div>
 </div>
 
+<!-- 技能挂载选择器：会话级挂载，下一 run 生效；运行中禁改（三态锁一致） -->
+<div class="c-modal" id="skillPickerModal" hidden>
+  <div class="c-modal__card">
+    <div class="c-modal__head">
+      <h2 class="c-modal__title">📚 本会话技能</h2>
+      <span class="c-modal__note">勾选保存后下一个任务生效</span>
+      <button class="c-btn c-btn--ghost" id="skillPickerClose" type="button">✕ 关闭</button>
+    </div>
+    <div class="c-modal__section">
+      <div class="c-skills__list" id="skillPickerList"></div>
+      <div class="c-modal__row">
+        <span class="c-modal__note" id="skillPickerBudget"></span>
+        <span id="skillPickerMsg" hidden></span>
+        <button class="c-btn" id="skillPickerSave" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
 (() => {
   "use strict";
@@ -1014,6 +1045,7 @@
   let SESSIONS = [];      // /api/sessions 的前端镜像（含 running_run）
   let CURRENT = null;     // 当前会话 id
   const PLAN_MODE = {};   // sid -> 开关状态，与磁盘 last_plan_mode 同步
+  const SKILL_IDS = {};   // sid -> 挂载清单镜像，与会话 meta.skill_ids 同步
   let DEFAULT_PLAN_MODE = true;  // 新会话的默认开关，取 /api/config.default_plan_mode
   // 启动链整体收进 boot()：登录确认后才跑（未登录时业务 API 全 401）
   let CONFIG_READY = null;
@@ -1464,6 +1496,7 @@
     } catch (_) {}
     SESSIONS.forEach(s => {
       if (PLAN_MODE[s.id] === undefined) PLAN_MODE[s.id] = s.last_plan_mode !== false;
+      if (SKILL_IDS[s.id] === undefined) SKILL_IDS[s.id] = s.skill_ids || [];
     });
     renderTabs();
     return SESSIONS.filter(s => !s.closed);
@@ -1514,6 +1547,7 @@
       if (!r.ok) { addError("新建会话失败：HTTP " + r.status); return null; }
       const s = (await r.json()).session;
       PLAN_MODE[s.id] = s.last_plan_mode !== false;
+      SKILL_IDS[s.id] = s.skill_ids || [];
       await loadSessions();
       return s;
     } catch (e) { addError(String(e)); return null; }
@@ -1539,6 +1573,7 @@
         !confirm("该会话还有任务在运行。关闭标签后任务会继续在后台跑完，确定？")) return;
     await patchSession(s.id, { closed: true });
     delete PLAN_MODE[s.id];
+    delete SKILL_IDS[s.id];
     await loadSessions();
     if (s.id !== CURRENT) return;
     const rest = SESSIONS.filter(x => !x.closed);
@@ -1825,6 +1860,8 @@
       d = await r.json();
     } catch (e) { log.innerHTML = ""; addError(String(e)); setInputState("idle"); return; }
     PLAN_MODE[sid] = d.plan_mode !== false;
+    SKILL_IDS[sid] = (d.session && d.session.skill_ids) || [];
+    syncSkillBadge();
     syncPlanToggle();
     if (d.working_dir) ROOT_PATH = d.working_dir;   // 文件面板默认进本会话的子目录
     log.innerHTML = "";
@@ -2495,7 +2532,84 @@
     }
   });
 
-  // ---- 技能中心（全员浏览；新建/编辑/删除仅 admin；v1 只做库不做挂载） ----
+  // ---- 技能挂载选择器（会话级；预算纯函数供 node 测试抠出） ----
+  const SKILL_MAX_COUNT = 5, SKILL_MAX_BYTES = 128 * 1024;
+  function skillSelectionBudget(ids, skills) {
+    const byId = {};
+    skills.forEach(s => { byId[s.id] = s; });
+    let bytes = 0;
+    ids.forEach(id => { const s = byId[id]; if (s && !s.corrupted) bytes += s.size || 0; });
+    if (ids.length > SKILL_MAX_COUNT) return { ok: false, bytes, reason: "最多挂载 " + SKILL_MAX_COUNT + " 个技能" };
+    if (bytes > SKILL_MAX_BYTES) return { ok: false, bytes, reason: "正文总量超过 " + (SKILL_MAX_BYTES / 1024) + "KB" };
+    return { ok: true, bytes, reason: "" };
+  }
+  function syncSkillBadge() {
+    const n = (SKILL_IDS[CURRENT] || []).length;
+    const badge = document.getElementById("skillBadge");
+    badge.textContent = n ? String(n) : "";
+    badge.hidden = n === 0;
+  }
+  const skillPickerModal = document.getElementById("skillPickerModal");
+  const skillPickerList = document.getElementById("skillPickerList");
+  let pickerSkills = [], pickerSelected = new Set();
+  function updatePickerBudget() {
+    const ids = pickerSkills.filter(s => pickerSelected.has(s.id)).map(s => s.id);
+    const b = skillSelectionBudget(ids, pickerSkills);
+    document.getElementById("skillPickerBudget").textContent =
+      "已选 " + ids.length + "/" + SKILL_MAX_COUNT + " · 总量 " + (b.bytes / 1024).toFixed(1) + "/" + (SKILL_MAX_BYTES / 1024) + "KB";
+    const save = document.getElementById("skillPickerSave");
+    save.disabled = !b.ok || inputState === "running";
+    save.title = inputState === "running" ? "任务运行中，挂载下一任务才生效，暂不可改" : b.reason;
+  }
+  function renderSkillPicker() {
+    skillPickerList.innerHTML = "";
+    pickerSkills.forEach(s => {
+      const row = el("label", "c-skillpick" + (s.corrupted ? " c-skillpick--corrupt" : ""));
+      const cb = el("input", "c-skillpick__cb");
+      cb.type = "checkbox";
+      cb.checked = pickerSelected.has(s.id);
+      cb.disabled = !!s.corrupted || inputState === "running";
+      cb.addEventListener("change", () => {
+        if (cb.checked) pickerSelected.add(s.id); else pickerSelected.delete(s.id);
+        updatePickerBudget();
+      });
+      row.appendChild(cb);
+      row.appendChild(el("span", "c-skillpick__name", s.corrupted ? "⚠ " + s.id + "（损坏）" : s.name));
+      row.appendChild(el("span", "c-skillpick__desc", s.corrupted ? "修复后才能挂载" : s.description));
+      skillPickerList.appendChild(row);
+    });
+    updatePickerBudget();
+  }
+  async function openSkillPicker() {
+    skillPickerModal.hidden = false;
+    document.getElementById("skillPickerMsg").hidden = true;
+    pickerSelected = new Set(SKILL_IDS[CURRENT] || []);
+    const r = await apiFetch("/api/skills");
+    pickerSkills = r.ok ? ((await r.json()).skills || []) : [];
+    renderSkillPicker();
+  }
+  document.getElementById("skillPickerBtn").addEventListener("click", () => { openSkillPicker().catch(() => {}); });
+  document.getElementById("skillPickerClose").addEventListener("click", () => { skillPickerModal.hidden = true; });
+  skillPickerModal.addEventListener("click", e => { if (e.target === skillPickerModal) skillPickerModal.hidden = true; });
+  document.getElementById("skillPickerSave").addEventListener("click", async () => {
+    const ids = pickerSkills.filter(s => pickerSelected.has(s.id)).map(s => s.id);
+    const r = await apiFetch("/api/sessions/" + CURRENT, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ skill_ids: ids }),
+    });
+    const msg = document.getElementById("skillPickerMsg");
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      msg.textContent = d.detail || "保存失败：HTTP " + r.status;
+      msg.className = "c-modal__err"; msg.hidden = false;
+      return;
+    }
+    SKILL_IDS[CURRENT] = ids;
+    syncSkillBadge();
+    skillPickerModal.hidden = true;
+  });
+
+  // ---- 技能中心（全员浏览；新建/编辑/删除仅 admin；挂载见上方选择器） ----
   const skillsModal = document.getElementById("skillsModal");
   const skillsList = document.getElementById("skillsList");
   const skillsDetail = document.getElementById("skillsDetail");
